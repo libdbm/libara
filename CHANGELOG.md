@@ -1,3 +1,7 @@
+## 0.2.4
+
+- Avoid an AOT bug
+
 ## 0.2.3
 
 - Fixes for web compatibility and CI issues.

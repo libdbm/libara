@@ -124,35 +124,41 @@ extension _Reconciling<T> on Layered<T> {
     List<Command<Marker>> orders,
     List<Range> areas,
   ) {
-    final Document<Marker> arranged;
-    switch (_upper[layer - 2].transact(orders)) {
-      case Failure(:final kind, :final message):
-        return Failure(kind, message);
-      case Success(:final value):
-        arranged = value;
-    }
-    final upper = [..._upper];
-    upper[layer - 2] = arranged;
-    return _with(_base, upper)._rederive(layer, changed).flatMap((result) {
-      final (next, delta, span) = result;
-      final document = next._upper[layer - 2];
-      var whole = span;
-      for (final area in areas) {
-        switch (mapped(
-          area,
-          arranged,
-          document,
-          start: Gravity.left,
-          end: Gravity.right,
-        )) {
-          case Failure(:final kind, :final message):
-            return Failure(kind, message);
-          case Success(:final value):
-            whole = _hull(whole, value);
-        }
-      }
-      return Success((next, delta, whole));
+    return _upper[layer - 2].transact(orders).flatMap((arranged) {
+      final upper = [..._upper];
+      upper[layer - 2] = arranged;
+      return _with(_base, upper)
+          ._rederive(layer, changed)
+          .flatMap((result) => _widened(result, layer, arranged, areas));
     });
+  }
+
+  /// [result]'s span taken together with each of [areas], mapped from
+  /// [arranged] into the document [result] holds at [layer].
+  Result<(Layered<T>, Delta, Range)> _widened(
+    (Layered<T>, Delta, Range) result,
+    int layer,
+    Document<Marker> arranged,
+    List<Range> areas,
+  ) {
+    final (next, delta, span) = result;
+    final document = next._upper[layer - 2];
+    var whole = span;
+    for (final area in areas) {
+      switch (mapped(
+        area,
+        arranged,
+        document,
+        start: Gravity.left,
+        end: Gravity.right,
+      )) {
+        case Failure(:final kind, :final message):
+          return Failure(kind, message);
+        case Success(:final value):
+          whole = _hull(whole, value);
+      }
+    }
+    return Success((next, delta, whole));
   }
 
   /// [layer]'s diagnostics within [region] against [notes], the ones
