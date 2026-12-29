@@ -8,6 +8,7 @@ import 'dart:math';
 import '../attributed/attributed.dart';
 import '../layered/layered.dart';
 import '../persistent/persistent.dart';
+import '../range/order.dart';
 import '../range/range.dart' show Hierarchy;
 import '../sequence/sequence.dart';
 
@@ -166,12 +167,12 @@ extension LayeredSelection<T> on Layered<T> {
   /// its layer and marker: a scope in which one selector relates ranges of
   /// different layers by containment in base positions.
   ///
-  /// In start order, longest first at equal starts, then by layer, then in
-  /// each layer's order. Ranges of different layers that project to the
-  /// same extent are at one position, so they are siblings. Layers outside
-  /// `2..depth` give nothing. With the XML example,
-  /// `Selector.parse('p [type=text]')` over `across([2, 3])` selects the layer-2
-  /// text tokens inside layer-3 `p` elements. Each range below projects once.
+  /// In start order, longest first at equal starts, then by layer, then in each
+  /// layer's order. Ranges of different layers that project to the same extent
+  /// are at one position, so they are siblings. Layers outside `2..depth` give
+  /// nothing. With the XML example, `Selector.parse('p [type=text]')` over
+  /// `across([2, 3])` selects the layer-2 text tokens inside layer-3 `p`
+  /// elements. Each range below projects once.
   List<((int, Marker), ARange)> across(Iterable<int> layers) {
     final ranges = projected(layers).indexed.toList()
       ..sort((a, b) {

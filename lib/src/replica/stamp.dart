@@ -86,6 +86,10 @@ final class Clock {
   /// How far ahead of [now], in milliseconds, a received stamp may be.
   final int skew;
 
+  /// The greatest count a stamp may have, so that there is always a later
+  /// stamp, and a count is exact in JavaScript.
+  static const _most = 0xFFFFFFFF;
+
   /// The greatest stamp made or taken in, or `null` before the first.
   final Stamp? latest;
 
@@ -93,10 +97,13 @@ final class Clock {
   ///
   /// Its time is the later of [now] and the latest stamp's, so it never
   /// goes back with the physical clock; at the latest stamp's time, the
-  /// count goes up by one.
+  /// count goes up by one, or past the greatest there may be, the time
+  /// does.
   (Clock, Stamp) tick() {
     final last = latest;
-    final time = last == null ? now() : max(now(), last.time);
+    final time = last == null
+        ? now()
+        : max(now(), last.count < _most ? last.time : last.time + 1);
     final count = last != null && time == last.time ? last.count + 1 : 0;
     final stamp = Stamp(time, count, replica);
     return (Clock._(replica, now, skew, stamp), stamp);
@@ -112,8 +119,15 @@ final class Clock {
 
   /// A [Kind.invalid] failure when [stamp] is more than [skew] ahead of
   /// [now], saying by how much. A later check of the same stamp passes once
-  /// the physical clock catches up.
+  /// the physical clock catches up. The same failure when its count is more
+  /// than a stamp may have.
   Result<void> check(Stamp stamp) {
+    if (stamp.count > _most) {
+      return Failure(
+        Kind.invalid,
+        'replica: the count of stamp $stamp exceeds $_most',
+      );
+    }
     final ahead = stamp.time - now();
     return ahead > skew
         ? Failure(

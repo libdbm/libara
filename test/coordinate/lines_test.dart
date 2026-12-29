@@ -80,7 +80,7 @@ void fails(Result<Object?> result, Kind kind, String text) {
 }
 
 void main() {
-  test('a😀b\\r\\nc has lines and columns as the spec says', () {
+  test('a😀b\\r\\nc has two lines, their columns from 0', () {
     final coordinates = Coordinates.of(Text.of('a😀b\r\nc'));
     expect(coordinates.place(5).unwrap(), const Place(1, 0));
     expect(

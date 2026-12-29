@@ -30,7 +30,8 @@ base class ARange extends Range {
       attributes = Map.unmodifiable(attributes);
 
   /// A range of [length] items from [start] carrying [attributes]: a
-  /// [Kind.invalid] failure for a negative [start] or [length].
+  /// [Kind.invalid] failure for a negative [start] or [length], or for an end
+  /// past the largest integer.
   ///
   /// The map is copied, so later changes to the argument have no effect.
   static Result<ARange> create(
@@ -78,7 +79,7 @@ base class ARange extends Range {
 
   /// This range moved by [delta] positions, keeping every attribute.
   ///
-  /// A negative resulting start is a [Kind.bounds] failure.
+  /// Fails as [Range.move] does.
   @override
   Result<ARange> move(int delta) => super
       .move(delta)
@@ -87,7 +88,7 @@ base class ARange extends Range {
   /// This range with its length changed by [delta], keeping every
   /// attribute.
   ///
-  /// A negative resulting length is a [Kind.bounds] failure.
+  /// Fails as [Range.resize] does.
   @override
   Result<ARange> resize(int delta) => super
       .resize(delta)

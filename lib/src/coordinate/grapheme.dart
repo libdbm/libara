@@ -30,18 +30,30 @@ extension _Segments on Coordinates {
   ///
   /// A position between a carriage return and its line feed belongs to the
   /// line they end. The text's length belongs to the last line.
+  ///
+  /// The last line found is kept, since ranges are snapped, and a caret
+  /// moves, many to a line.
   List<int> _segment(int position) {
     var line = _document.prefix(position)?.ends ?? 0;
     if (_inside(position)) {
       line--;
     }
+    if (_segmented case (final held, final boundaries) when held == line) {
+      return boundaries;
+    }
     final start = _start(line);
     final end = line == lines - 1 ? length : _start(line + 1);
-    return [
+    final boundaries = [
       for (final offset in _clusters(
         _document.slice(start, end - start).items.toList(),
       ))
         start + offset,
     ];
+    _segmented = (line, boundaries);
+    return boundaries;
   }
+
+  /// How many of [boundaries] are at or before [position].
+  static int _passed(List<int> boundaries, int position) =>
+      bisect(boundaries.length, (index) => boundaries[index] <= position);
 }

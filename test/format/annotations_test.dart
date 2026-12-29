@@ -202,6 +202,17 @@ void main() {
             {
               'annotations': [
                 entry({
+                  // Their sum is past the greatest integer.
+                  'range': [int.parse('9223372036854775807'), 1],
+                }),
+              ],
+            },
+            'annotations[0].range',
+          ),
+          (
+            {
+              'annotations': [
+                entry({
                   'layer': 2,
                   'range': [0, document.layer(2).length + 1],
                 }),
@@ -306,4 +317,25 @@ void main() {
       });
     });
   }
+
+  test('restoring many annotations over a layer reads the layer once', () {
+    const count = 4000;
+    final markup = Text.of('<r>${'<a>x</a>' * count}</r>');
+    final document = Layered.of(markup, const XML()).unwrap();
+    final noted = document
+        .transact([
+          for (var index = 0; index < count; index++)
+            Edit.annotation(2, Mark<Object?>(tagged(index, 1))),
+        ])
+        .unwrap()
+        .document;
+    final saved = const AnnotationsFormat().encode(noted).unwrap();
+    final clock = Stopwatch()..start();
+    final (restored, _) = const AnnotationsFormat()
+        .restore(document, saved)
+        .unwrap();
+    // Reading the layer for each annotation takes several times this.
+    expect(clock.elapsedMilliseconds, lessThan(1000));
+    expect(restored.annotations(2).length, count);
+  });
 }

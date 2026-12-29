@@ -6,23 +6,6 @@
 ///
 /// Library time is a keystroke's time less the grammar's, measured by
 /// [Timed]. The budget the test checks is for library time.
-///
-/// Baseline at `5e45cf6`, local JIT, median per keystroke:
-///
-/// | Case | Total | Grammar | Library |
-/// |---|---|---|---|
-/// | 1,000 elements, depth 2 | 5.7ms | 3.6ms | 2.1ms |
-/// | 10,000 elements, depth 2 | 115.7ms | 67.7ms | 48.4ms |
-/// | 30,000 elements, depth 2 | 399.0ms | 262.9ms | 143.1ms |
-/// | 1,000 elements, depth 8 | 5.9ms | 3.7ms | 2.2ms |
-/// | 1,000 elements, depth 32 | 6.1ms | 3.9ms | 2.2ms |
-///
-/// The session of 3,000 keystrokes into one text run of 200 elements took
-/// about 1ms per keystroke throughout, with no growth from label length.
-///
-/// After local re-derivation, library time was about 0.1ms per keystroke
-/// in every case, from 1,000 to 30,000 elements and from depth 2 to 32,
-/// and the XML grammar's under 0.1ms.
 @Tags(['benchmark'])
 library;
 
@@ -170,7 +153,7 @@ void main() {
 
     final (small, large) = (time(2000), time(16000));
     print('identical ranges, 2,000: ${ms(small)}, 16,000: ${ms(large)}');
-    // Linear is 8 times; taking matches from the front of a list was more.
+    // Linear is 8 times; taking matches from the front of a list is more.
     expect(large, lessThan(12 * small));
   });
 
@@ -210,8 +193,8 @@ void main() {
     time(4000);
     final (small, large) = (time(4000), time(32000));
     print('spliced among kept, 4,000: ${ms(small)}, 32,000: ${ms(large)}');
-    // Linear is 8 times; inserting each new range into the list of kept
-    // ones was about 56.
+    // Linear is 8 times; inserting each new range into the list of kept ones
+    // would be about 56.
     expect(large, lessThan(12 * max(200, small)));
   });
 
@@ -243,8 +226,8 @@ void main() {
     time(2000);
     final (small, large) = (time(2000), time(16000));
     print('settled duplicates, 2,000: ${ms(small)}, 16,000: ${ms(large)}');
-    // Linear is 8 times and n log n about 10; scanning duplicates,
-    // removals, and placements for each range was about 44.
+    // Linear is 8 times and n log n about 10; scanning duplicates, removals,
+    // and placements for each range would be about 44.
     expect(large, lessThan(16 * small));
   });
 
@@ -275,7 +258,7 @@ void main() {
     time(1000);
     final (small, large) = (time(1000), time(8000));
     print('distant diagnostics, 1,000: ${ms(small)}, 8,000: ${ms(large)}');
-    // Flat; checking every diagnostic on each edit was linear in them.
+    // Flat; checking every diagnostic on each edit is linear.
     expect(large, lessThan(2 * max(200, small)));
   });
 
@@ -311,7 +294,7 @@ void main() {
     time(1000);
     final (small, large) = (time(1000), time(16000));
     print('one annotation, 1,000 elements: ${ms(small)}, 16,000: ${ms(large)}');
-    // Flat; walking every mark on the text to find them was linear in it.
+    // Flat; walking every mark on the text to find them is linear.
     expect(large, lessThan(2 * max(200, small)));
   });
 
@@ -343,8 +326,8 @@ void main() {
     time(1000);
     final (small, large) = (time(1000), time(8000));
     print('chained diagnostics, 1,000: ${ms(small)}, 8,000: ${ms(large)}');
-    // Linear is 8 times; checking every diagnostic in every widening round
-    // was quadratic.
+    // Linear is 8 times; checking every diagnostic in every widening round is
+    // quadratic.
     expect(large, lessThan(12 * small));
   });
 
@@ -367,8 +350,8 @@ void main() {
     time(500);
     final (small, large) = (time(250), time(2000));
     print('transaction of 250 edits: ${small}ms, of 2,000: ${large}ms');
-    // Linear is 8 times; carrying each region through every later
-    // command was about 64.
+    // Linear is 8 times; carrying each region through every later command would
+    // be about 64.
     expect(large, lessThan(16 * max(10, small)));
   });
 
@@ -396,7 +379,7 @@ void main() {
     final (small, large) = (time(2000), time(16000));
     print('transaction of 2,000 edits: ${small}ms, of 16,000: ${large}ms');
     // Linear is 8 times; copying every change gathered so far for each edit
-    // was about 18.
+    // would be about 18.
     expect(large, lessThan(12 * max(10, small)));
   });
 
@@ -407,6 +390,12 @@ void main() {
       Text.of(source.replaceFirst('@', '')),
       XML(),
     ).unwrap();
+    // Typing and deleting in turn keeps the text at one length, so that only
+    // the number of versions behind the document grows.
+    final edits = [
+      Edit<int>(1, Insert(at, Text.of('x'))),
+      Edit<int>(1, Delete<int>(span(at, 1))),
+    ];
     final watch = Stopwatch();
     final rounds = <int>[];
     for (var round = 0; round < 6; round++) {
@@ -414,16 +403,14 @@ void main() {
         ..reset()
         ..start();
       for (var index = 0; index < 500; index++) {
-        document = document
-            .apply(Edit(1, Insert(at, Text.of('x'))))
-            .unwrap()
-            .document;
+        document = document.apply(edits[index % 2]).unwrap().document;
       }
       watch.stop();
       rounds.add(watch.elapsedMicroseconds ~/ 500);
     }
     print('per keystroke, each 500 of 3,000: ${rounds.map(ms).join(', ')}');
-    expect(rounds.last, lessThan(3 * rounds[1]));
+    // A cost that grew with the versions would be near 4 times.
+    expect(rounds.last, lessThan(2 * rounds[1]));
   });
 
   test('extent of a range covering one item is linear in depth', () {
@@ -433,8 +420,8 @@ void main() {
     );
     final deep = projection(Layered.of(Text.of('a'), Chain(20)).unwrap(), 20);
     printOnFailure('depth 10: $shallow us, depth 20: $deep us');
-    // Linear in depth doubles the time; the doubled recursion multiplied it
-    // by about 1,000.
+    // Linear in depth doubles the time; projecting twice at each layer
+    // multiplies it by about 1,000.
     expect(deep, lessThan(10 * (shallow < 1 ? 1 : shallow)));
   });
 

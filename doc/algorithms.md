@@ -13,19 +13,22 @@ expectation.
 | `Items`: `item`, `length` | `O(1)` |
 | `Items`: `insert`, `delete` | `O(n)` (a copy) |
 | `Ranges.children`, first call | `O(m log m)`, then `O(1 + k)` per call |
-| `Document.apply` of an item edit | expected `O(log n + log m)` |
+| `Document.apply` of `Insert`, `Delete`, `Replace` | expected `O(log n + log m)` |
+| `Document.apply` of `Move` | expected `O(log n + m log m)` |
 | `Document.apply` of `Mark`, `Unmark`, `Update` | expected `O(log m)`, plus label length |
 | `Document.resolve` | expected `O(log m)` |
 | `Document.at`, `crossing` | expected `O(log m + k log m)` |
 | `Document.overlapping`, `within` | expected `O(log m + k log m)` over candidates |
-| `Document.markers`, `ranges` | `O(m log m)` |
+| `Document.markers`, `ranges` | `O(m log m)`, or `O(m)` when already in order |
 | `Document.map` | `O(q)` for the commands between versions |
-| `Document.compact` | expected `O(m log m)` |
+| `Document.compact` | `O(m)`, plus `O(n)` where editing left small chunks |
 | `edits(from, to)` | `O(n + m + (n' + m') D)` time, `O(n + m)` space |
-| `Coordinates` conversions over a `Document<int>` | expected `O(log n + C)`, `C` = 64 |
+| `Coordinates` conversions over a `Document<int>` | expected `O(log n + C)`, `C` = 96 |
 | `Selector.select` | `O(m log m)` per term |
 | `Layered` text edit | follows the affected region and nesting depth |
-| `Replica.receive`, concurrent | `O(N)` per command for `N` items ever inserted |
+| `Layered` `Move` at layer 1 | `O(n + m log m)`, as it places every range again |
+| `kept`, and so `Grammar.valid` | `O(n + m)`, as it reads both documents |
+| `Replica.receive`, concurrent | `O(N)` per command for `N` items ever inserted, and `O(q)` for `q` operations held |
 
 ## Sequences and ranges
 
@@ -60,9 +63,9 @@ the first in the sequence. Asked for every range, that would be
 4. Ranges at the same position share one parent; the first of them stands
    for all.
 
-The same pass records each range's place among its siblings, their count,
-and the sibling before it. `Ranges.children` and the selector module use
-them.
+A second pass, in list order, records each range's place among its siblings,
+their count, and the sibling before it. `Ranges.children` and the selector
+module use them.
 
 ## Range constructors
 
@@ -72,12 +75,14 @@ keeps every range in part order; `layer` runs a second function over the
 ranges of the first, so its ranges index the lower layer's ranges.
 
 `regex` works in code points while Dart's `RegExp` works in UTF-16 units.
-It builds the string once, and two arrays over its UTF-16 offsets: `floor`,
-the code point an offset falls in, and `ceiling`, the code point boundary
-at or after it. They differ only inside a surrogate pair. A match from
-`start` to `end` becomes the range `floor[start]` to `ceiling[end]`, which
-widens a match that splits a pair to the whole character. An empty match
-between the halves of a pair has no boundary to sit on and is dropped.
+It builds the string once. Where that is as long as the input there are no
+surrogate pairs, so its offsets are the input's. Otherwise it builds two
+arrays over the UTF-16 offsets: `floor`, the code point an offset falls in,
+and `ceiling`, the code point boundary at or after it. They differ only
+inside a surrogate pair. A match from `start` to `end` becomes the range
+`floor[start]` to `ceiling[end]`, which widens a match that splits a pair to
+the whole character. An empty match between the halves of a pair has no
+boundary to sit on and is dropped.
 The cost is linear in the text plus the cost of matching, which a
 backtracking pattern can make exponential.
 
@@ -88,45 +93,59 @@ binary search tree in key order that is also a heap in a random priority,
 which keeps it balanced in expectation. Two operations build everything
 else:
 
-- `split(tree, before)` divides a tree into the prefix where `before`
-  holds and the rest, by walking one path.
+- `split(tree, order)` divides a tree into the prefix where `order` is positive
+  and the rest, by walking one path.
 - `join(left, right)` merges two trees, every node of `left` first, by
   following the higher priority down one spine.
 
-Insertion is split, then join with the new node; deletion is two splits
-and a join. Every node is immutable, so an operation copies the nodes on
-the paths it walks, expected `O(log n)` of them, and shares the rest with
-the version before. That sharing is all the persistence there is: an old
-version is the old root.
+Two more save making a node twice where one path will do:
+
+- `placed(tree, leaf, order)` descends while nodes outrank the leaf, puts it
+  above the first that does not, and splits only that node's subtree.
+- `replaced(tree, order, change)` makes another tree of the node it finds:
+  the same key with a new value, or, to remove it, its two children joined.
+
+`assembled` builds a whole tree from its priorities in one linear pass.
+
+Every node is immutable, so an operation copies the nodes on the paths it walks,
+expected `O(log n)` of them, and shares the rest with the version before. An old
+version is kept by its root.
 
 Priorities come from a counter mixed through a 32-bit hash
 (`priority.dart`). The same operations give trees of the same shape on
 every run. The hash multiplies in 16-bit halves so no intermediate passes
 2^53, which keeps it exact on the web, where integers are doubles.
 
-Iteration uses `Walk`, an explicit-stack in-order cursor that carries a
-context down the tree, such as an absolute position, without rebuilding
-nodes or nesting generators.
+Iteration visits nodes in order, by recursion or with a stack of nodes, either
+only as deep as the tree. It rebuilds no nodes.
 
 Four treaps make up a document version: the content tree, two endpoint
-trees, and the marker index. The replica module adds a `Table` and the
+trees, and the marker index, with one more like it for each attribute key
+the document indexes. The replica module adds a `Table` and the
 `History` tree on the same primitives.
 
 ## The content tree
 
-The content tree holds the items in chunks of at most 64 per node, with
-each node's subtree item count.
+The content tree holds the items in chunks, with each node's subtree item
+count. A new tree has 64 items in each chunk, and an edit leaves at most 96.
 
 - `item(position)` descends by counts: expected `O(log n)`.
-- `slice` splits twice and walks the middle.
+- `slice` walks the nodes that hold the span and copies out of them:
+  expected `O(log n + k)`.
 - `insertAll` first tries to fit the new items into the chunk that holds
   the position (`_fit`). If they fit, it copies one path and one chunk and
   adds no node, so typing one character at a time adds no nodes until a
   chunk fills. Otherwise it splits at the position and joins in a new
   subtree of chunks.
-- `deleteAll` splits at both ends of the span and joins the outsides.
+- `deleteAll` takes items out of one chunk (`_trim`) where they lie inside it
+  and leave it at least a quarter full, copying one path. Otherwise it splits
+  at both ends of the span and joins the outsides.
 - Content splits can cut inside a chunk. The two halves each keep the
   node's priority, so heap order still holds.
+- Where two parts are joined after an edit, the chunks that meet are put
+  together while they fit in one, so editing does not leave a tree of small
+  chunks. `compact` rebuilds the tree when they hold fewer than 32 items on
+  average.
 
 ### Measures
 
@@ -151,38 +170,46 @@ however many endpoints it moves.
 
 - **Relative positions.** Each node stores its position relative to its
   parent, and the root stores an absolute one. Moving a whole subtree is
-  a change to its root. `shift(at, count)` splits at `at` and adds `count`
-  to the right part's root.
-- **Flat subtrees.** `collapse(from, to)`, for a deletion, splits the tree
-  into before, inside, and after. The inside subtree's root is set to
-  `from` and flagged flat, which places every endpoint below it at its
-  root's position. The after part shifts back by `to - from`.
+  a change to its root.
+- **Flat subtrees.** A node flagged flat places every endpoint below it at
+  its own position, so a whole subtree collapses to one position by a change
+  to its root.
 
-`open` and `make`, the hooks the shared treap code calls, convert
-relative positions to absolute ones and back as nodes are taken apart
-and rebuilt, and pass the flat flag down.
+Every item edit does one thing to positions: those before `from` stay, those
+in `[from, to)` go to one place, and those from `to` on move by one amount.
+`carry(from, to, at, count)` does it in one descent. It carries down the
+bounds of each subtree's positions; a subtree wholly on one side of an edge,
+or wholly inside, changes at its root only, so what is rebuilt is the paths to
+the two edges, each node once. Labels do not change, so neither do the
+summaries the nodes cache.
+
+An endpoint is added and removed in one descent as well, each node made once
+relative to the parent it ends up under.
 
 ### Gravity
 
 Each endpoint has a gravity, which decides only an insertion exactly at
 it: right gravity moves past the inserted items, left stays before them.
-A document keeps **one endpoint tree per gravity**. An `Insert` at
-position `p` of `c` items shifts the right tree from `p` and the left tree
-from `p + 1`, so a left endpoint at `p` stays. A range whose ends have
-different gravities has one endpoint in each tree.
+A document keeps **one endpoint tree per gravity**. Replacing the items from
+`start` to `end` with `c` others, where an `Insert` has `start = end` and a
+`Delete` has `c = 0`, sends the right tree's endpoints in `[start, end)` to
+`start + c` and the left tree's in `[start + 1, end + 1)` to `start`; what
+comes after moves by `start + c - end`. A range whose ends have different
+gravities has one endpoint in each tree.
 
-`Replace` is a delete and then an insert at the span's start, with the
-same shifts as each: endpoints inside the span collapse to its start and
-then follow their gravity. So a range covering exactly the span, with the
-default right gravity at both ends, ends up empty after the new items.
+`Replace` is thus a delete and then an insert at the span's start: endpoints
+inside the span collapse to its start and then follow their gravity. So a
+range covering exactly the span, with the default right gravity at both ends,
+ends up empty after the new items.
 
 ### Labels
 
-A position changes with every edit, so a document finds an endpoint
-again by its **label**, a key that edits never change. A label is a
-fraction in `(0, 1)` written as base-65,536 digits, never ending in a
-zero digit, so comparing digit lists compares the fractions. Edits never
-reorder endpoints, so labels stay in tree order forever.
+A position changes with every edit, so a document finds an endpoint again by its
+**label**, a key that edits never change. A label is a fraction in `(0, 1)`
+written as base-65,536 digits, never ending in a zero digit, so comparing digit
+lists compares the fractions. The first two digits are kept as one integer,
+which decides almost every comparison. Edits never reorder endpoints, so labels
+stay in tree order forever.
 
 - `Label.between(lower, upper)` makes a label strictly between two
   others, or an open end. It copies the shared prefix, then takes the
@@ -198,8 +225,8 @@ reorder endpoints, so labels stay in tree order forever.
   digits as possible: one digit for fewer than 65,536.
 
 Marking repeatedly into one gap lengthens labels. `compact()` relabels
-every endpoint with `spread` and returns version 0, in expected
-`O(m log m)`, dropping history.
+every endpoint with `spread` in one pass over the trees and returns version
+0, dropping history.
 
 ### Finding endpoints
 
@@ -214,8 +241,8 @@ every endpoint with `spread` and returns version 0, in expected
   after the position when its label is greater than the label of the last
   endpoint at or before the position in the tree that holds it, the
   **boundary**. The walk skips every subtree whose `reach` and `beyond`
-  cannot pass the boundaries, so it costs expected `O(log m)` plus the
-  ranges found.
+  cannot pass the boundaries, so it costs expected `O(log m)` for each
+  range found, and less where they lie together.
 - `starting(from, to)` finds the start endpoints strictly between two
   positions. Positions never decrease in tree order, so it prunes
   subtrees outside the interval, and each node caches whether its subtree
@@ -225,12 +252,16 @@ every endpoint with `spread` and returns version 0, in expected
 
 | Command | Content tree | Right tree | Left tree | Index |
 |---|---|---|---|---|
-| `Insert(p, items)` | insert | shift from `p` | shift from `p + 1` | unchanged |
-| `Delete(span)` | delete | collapse `span` | collapse `span` | unchanged |
-| `Replace(span, items)` | delete, insert | collapse, shift from start | collapse, shift from start + 1 | unchanged |
+| `Insert(p, items)` | insert | carry | carry | unchanged |
+| `Delete(span)` | delete | carry | carry | unchanged |
+| `Replace(span, items)` | delete, insert | carry | carry | unchanged |
 | `Mark(range)` | unchanged | add endpoints | add endpoints | put entry |
 | `Unmark(marker)` | unchanged | remove endpoints | remove endpoints | remove entry |
 | `Update(marker, attributes)` | unchanged | unchanged | unchanged | put entry |
+| `Move(span, to)` | delete, insert | built again | built again | built again |
+
+`Move` changes the order of endpoints, which labels record, so every range is
+placed again in one pass with labels spaced evenly.
 
 `Mark` with equal gravities adds both endpoints to one tree, labelling the
 start and then the end after it. With different gravities, it adds the end
@@ -255,7 +286,11 @@ Queries:
   included, and keeps those that end inside it.
 - `crossing(position)` is `at(position)` restricted to ranges starting
   strictly before it.
-- `markers` walks both trees once, `O(m)`, and sorts, `O(m log m)`.
+- `markers` walks both trees once, `O(m)`, and sorts, `O(m log m)`, unless
+  the walk already gave them in order.
+- Ranges that tie, with one start and length, come in the same order from
+  every query: those starting in the right tree, then in the left, each in
+  tree order.
 
 `transact` applies its commands in order to make one version whose
 `commands` are all of them, so one step back undoes them all. When the
@@ -267,8 +302,8 @@ searches.
 `map(from, position, gravity)` replays the logged commands between two
 versions on one position, `O(q)`. Internally, `Anchors` carries many
 positions through many commands at once by putting them in their own pair
-of endpoint trees, which costs `O((q + r) log m)` for `r` positions
-instead of `O(q r)`.
+of endpoint trees, which costs `O((q + r) log r)` for `r` positions
+instead of `O(q r)`, and `O(r log r)` more for each `Move`.
 
 ### Edit scripts
 
@@ -297,7 +332,8 @@ SEPARATOR, counting a CR LF pair once.
 Grapheme clusters come from `package:characters`. UAX #29 always breaks
 around line ends, so a cluster never crosses one, and segmentation starts
 at the start of the line holding a position. A grapheme query segments one
-line, so it costs time in that line's width. `graphemes`, the total count,
+line, so it costs time in that line's width; the last line's boundaries are
+kept, so more queries on it search them. `graphemes`, the total count,
 is `O(n)` once per value. `snap` widens a range to cluster boundaries, and
 `snapped(constructor)` snaps everything a constructor gives.
 
@@ -320,8 +356,9 @@ past a bound.
 
 ### A text edit
 
-An `Edit(1, command)` with `Insert`, `Delete`, or `Replace` is always
-accepted. The steps:
+An `Edit(1, command)` with `Insert`, `Delete`, or `Replace` is accepted
+whatever it makes of the markup, and fails only out of bounds or where the
+grammar does. The steps:
 
 1. **Apply to layer 1.** The command edits layer 1's document. Layer 2's
    ranges are marks on it, so they move. The changed span is the inserted
@@ -332,10 +369,11 @@ accepted. The steps:
 
 Deriving layer k again:
 
-1. **Repair order.** A deletion can collapse several starts to one
-   position, leaving ranges at one start out of length order. Runs found
-   by binary search are re-sorted, and the region widens over the layer
-   above's ranges crossing them.
+1. **Repair order.** A deletion can collapse several starts to one position,
+   leaving ranges at one start out of length order. Runs found by binary search
+   are re-sorted, and the span passed to layer k + 1 takes in the ranges there
+   that this disturbs. Annotations are marked again over the ranges they
+   covered, since nothing derives them.
 2. **Find the region.** Ask `grammar.affected(document, k, changed)`,
    take its hull with the changed span, then repeat until nothing
    changes: add every layer-k range crossing an end of the region, and
@@ -363,7 +401,17 @@ therefore include every range that starts or ends where the changed items
 do.
 
 The cost follows the region at each layer and the number of layers, not
-the size of the document.
+the size of the document. An edit that adds or removes a diagnostic also
+copies the layer's set of them.
+
+A `Move` at layer 1 carries the ranges wholly inside the moved items at every
+layer first: the run of layer-k items over what moved below moves in turn, so
+markers and annotations go along. `grammar.crossing` decides a range cut by an
+edge, and an annotation is clamped. The layers are then derived again as above.
+
+An **annotation** is a caller's own mark on a layer's document, kept in the
+order marked in an index beside the layer. An annotation edit changes that one
+document and derives nothing, and no query a grammar makes returns one.
 
 ### A structural edit
 
@@ -488,7 +536,8 @@ author saw it: the `History` holds every item ever inserted, deleted ones
 included, and a view restricted to the operation's causal past maps a
 position in the author's document to a position in the current one. This
 interpretation of each operation in its own version resembles Eg-walker,
-though it scans the history, `O(N)` per command.
+though it scans the history, `O(N)` per command. A run of new items enters
+the history as one tree built in one pass.
 
 - **Inserts** follow **Fugue** (Weidner and Kleppmann). A new item is a
   right child of the item before it if that has no right children in
@@ -513,10 +562,13 @@ lacks, parents first.
 
 ## Known limits
 
-Work considered and set aside that bears on the costs above:
+These bear on the costs above:
 
-- Labels grow when ranges are marked repeatedly into one gap; only
-  `compact()` resets them, and it drops history.
+- Labels grow when ranges are marked repeatedly into one gap, by about a
+  digit for every 8, so marking `m` there takes `O(m^2)`. Marking a document
+  from its start to its end does so where a range already stands at the end;
+  marking it from its end does not. Only `compact()` and a `Move` space them
+  again.
 - Treap height is logarithmic in expectation only; an adversary who can
   shape input could deepen it.
 - Each derived layer of an edit snapshots every layer, `O(d^2)` pointers

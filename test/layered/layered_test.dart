@@ -288,7 +288,7 @@ void main() {
     });
 
     test('a derivation places a range it removes again under its marker', () {
-      // A grammar whose edit respells a range's edges cannot carry the
+      // A grammar whose edit rewrites a range's edges cannot carry the
       // range across, since a range only ever shrinks inward: it removes
       // the range and places it again, and the marker stays.
       final document = Layered.of(Text.of('[a]'), Placing()).unwrap();
@@ -299,6 +299,47 @@ void main() {
       final (marker, range) = change.document.markers(3).single;
       expect(marker, group);
       expect((range.start, range.length), (0, 2));
+    });
+
+    test('transact reports a range placed again as apply does', () {
+      final document = Layered.of(Text.of('[a]'), Placing()).unwrap();
+      final group = document.markers(3).single.$1;
+      final edit = Edit<int>(3, Update<Object?>(group, const {}));
+      final applied = document.apply(edit).unwrap().layers[2];
+      final transacted = document.transact([edit]).unwrap().layers[2];
+      expect(
+        [applied.created, applied.removed],
+        [
+          [group],
+          [group],
+        ],
+      );
+      expect(
+        [transacted.created, transacted.removed],
+        [
+          [group],
+          [group],
+        ],
+      );
+      expect(transacted.updated, applied.updated);
+    });
+
+    test('a range placed again and then removed is only removed', () {
+      final document = Layered.of(Text.of('[a]'), Placing()).unwrap();
+      final group = document.markers(3).single.$1;
+      final change = document.transact([
+        Edit<int>(3, Update<Object?>(group, const {})),
+        Edit<int>(1, Delete<int>(span(0, 3))),
+      ]).unwrap();
+      expect(change.document.markers(3), isEmpty);
+      final delta = change.layers[2];
+      expect(
+        [delta.created, delta.removed],
+        [
+          <Marker>[],
+          [group],
+        ],
+      );
     });
 
     test('a derivation placing a range it removes twice is invalid', () {
@@ -312,6 +353,46 @@ void main() {
         (result as Failure<Change<int>>).message,
         contains('creates $group, which is in use'),
       );
+    });
+
+    test('a derivation that names an annotation is invalid', () {
+      final plain = Layered.of(Text.of('[a]'), Brackets()).unwrap();
+      final edit = Edit<int>(3, Update<Object?>(Marker(), const {}));
+      final note = Marker();
+      for (final derivation in <Derivation<int>>[
+        (
+          below: const [],
+          created: const [],
+          removed: [note],
+          updated: const {},
+        ),
+        (
+          below: const [],
+          created: const [],
+          removed: const [],
+          updated: {
+            note: {'by': Str(Text.of('grammar'))},
+          },
+        ),
+      ]) {
+        final before = Layered.of(plain.items, Forged(derivation))
+            .unwrap()
+            .apply(Edit.annotation(2, Mark<Object?>.of(note, tagged(0, 1))))
+            .unwrap()
+            .document;
+        final held = before.annotations(2);
+        expect(
+          before.apply(edit),
+          isA<Failure<Object?>>()
+              .having((failure) => failure.kind, 'kind', Kind.invalid)
+              .having(
+                (failure) => failure.message,
+                'message',
+                contains('$note, which is an annotation'),
+              ),
+        );
+        expect(before.annotations(2), held);
+      }
     });
 
     test('a derivation that does not fit is invalid', () {
@@ -558,8 +639,8 @@ void main() {
 
   group('moves at the top layer', () {
     test('one leaves the top layer to derive again when it holds nothing', () {
-      // Layer 2 is the top layer, and what moves there is not one run: with
-      // no annotations, deriving it again puts it in order, as before.
+      // Layer 2 is the top layer, and what moves there is not one run: with no
+      // annotations, deriving it again puts it in order.
       final document = Layered.of(
         Text.of('abcdefghij'),
         Interleaved(depth: 2),

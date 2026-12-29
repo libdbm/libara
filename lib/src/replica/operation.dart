@@ -65,7 +65,7 @@ final class Operation<T> {
           key(marker) == theirs(b.marker),
         (final Update<T> a, final Update<Object?> b) =>
           key(a.marker) == theirs(b.marker) &&
-              _equal(a.attributes, b.attributes),
+              alike(a.attributes, b.attributes),
         _ => false,
       };
       if (!equal) {
@@ -78,7 +78,3 @@ final class Operation<T> {
   @override
   String toString() => 'Operation($stamp, $parents, $commands)';
 }
-
-bool _equal(Map<String, Value> a, Map<String, Value> b) =>
-    a.length == b.length &&
-    a.entries.every((entry) => b[entry.key] == entry.value);

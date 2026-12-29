@@ -3,10 +3,11 @@
 library;
 
 export 'src/attributed/attributed.dart' hide alike, sharing;
-export 'src/format/format.dart' hide read, write;
+export 'src/format/format.dart' hide exceeds, over, read, write;
 export 'src/constructor/constructor.dart';
 export 'src/coordinate/coordinate.dart';
-export 'src/layered/layered.dart' hide Projections, check, mapped, spliced;
+export 'src/layered/layered.dart'
+    hide Projections, check, mapped, paired, spliced;
 export 'src/range/range.dart' hide Hierarchy, extent, outside;
 export 'src/persistent/persistent.dart' hide DocumentMeasures;
 export 'src/replica/replica.dart' hide Clock;

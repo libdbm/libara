@@ -58,7 +58,8 @@ final class XML implements Grammar<int> {
   /// At layer 2, the text from the token at the change to the first place
   /// past it where an unchanged token starts, since lexing starts afresh at
   /// every token. A token starting right at the end of the change may have
-  /// lost its first items to it, so lexing goes on past that one. At layer 3, the innermost element strictly around the
+  /// lost its first items to it, so lexing goes on past that one unless it
+  /// stands as it was. At layer 3, the innermost element strictly around the
   /// changed tokens that still closes its own start tag, or every token.
   @override
   Range affected(Layered<int> document, int layer, Range changed) =>
@@ -389,7 +390,9 @@ final class XML implements Grammar<int> {
   /// where one starts, except within the changed items, which no token
   /// covers until they are lexed again. Lexing reads a stretch of the text
   /// from the start, twice as long each time a token reaches its end, as
-  /// that token may go on past it.
+  /// that token may go on past it. A token right before the change or right
+  /// after it is left out where it stands as it was, so that typing at either
+  /// end of an element does not count its tags as changed.
   Range _relex(Layered<int> document, Range changed) {
     // The start of the token holding the item before the change, which the
     // change may extend.
@@ -405,17 +408,44 @@ final class XML implements Grammar<int> {
         document.slice(_Span(start, end - start)),
         start,
       );
-      var position = start;
+      var (first, position) = (start, start);
       while (position < end &&
           (position <= changed.end ||
               document.crossing(2, position).isNotEmpty)) {
-        position = stretch.token(position - start).$1.end;
+        final (token, problem) = stretch.token(position - start);
+        if ((token.end <= changed.start || position == changed.end) &&
+            token.end < end &&
+            problem == null &&
+            // A run of text says what is wrong with it only here.
+            _bare(
+              stretch.buffer,
+              position - start,
+              token.end - start,
+            ).isEmpty &&
+            _intact(document, token)) {
+          if (position == changed.end) {
+            break;
+          }
+          if (position == first) {
+            first = token.end;
+          }
+        }
+        position = token.end;
       }
       if (position < end || end == length) {
         final last = position < changed.end ? changed.end : position;
-        return _Span(start, last - start);
+        return _Span(first, last - first);
       }
     }
+  }
+
+  /// Whether layer 2 holds [token] already, with nothing wrong in it, so that
+  /// lexing it again would change nothing.
+  bool _intact(Layered<int> document, ARange token) {
+    final held = document.within(2, token);
+    return held.length == 1 &&
+        held.single.$2 == token &&
+        document.diagnostics(2, token).length == 0;
   }
 
   Range _element(Layered<int> document, Range changed) {
@@ -517,25 +547,21 @@ ARange? _find(List<(Marker, ARange)> pairs, Marker marker) {
 
 /// Whether layer 2 of [document] has a diagnostic within [token]: over the
 /// whole of it for a tag or comment, or over a bare `&` in a text run.
-bool _flawed(Layered<int> document, ARange token) => document
-    .diagnostics(2)
-    .items
-    .any((flaw) => token.start <= flaw.start && flaw.end <= token.end);
+bool _flawed(Layered<int> document, ARange token) =>
+    document.diagnostics(2, token).length > 0;
 
 /// Where [text] has a bare `&`, one that starts no reference, from [start]
-/// to [end]: found by searching for `&` alone, so a run of text without one
-/// costs a scan and no copy.
+/// to [end]: a scan of that much of it and no more, since a document asks
+/// this of every run of text it has.
 List<int> _bare(String text, [int start = 0, int? end]) {
   final last = end ?? text.length;
   final found = <int>[];
-  for (
-    var at = text.indexOf('&', start);
-    at >= 0 && at < last;
-    at = text.indexOf('&', at + 1)
-  ) {
-    final reference = _reference.matchAsPrefix(text, at);
-    if (reference == null || reference.end > last) {
-      found.add(at);
+  for (var at = start; at < last; at++) {
+    if (text.codeUnitAt(at) == 0x26) {
+      final reference = _reference.matchAsPrefix(text, at);
+      if (reference == null || reference.end > last) {
+        found.add(at);
+      }
     }
   }
   return found;
@@ -617,7 +643,7 @@ String _string(Value value) => switch (value) {
   _ => '$value',
 };
 
-/// A diagnostic over [length] tokens from [start].
+/// A diagnostic over [length] items from [start].
 ARange _problem(int start, int length, String message) =>
     _range(start, length, {'message': string(message)});
 
@@ -742,7 +768,7 @@ final _comment = [
   ('<!--'.toParser() & any().starLazy('-->'.toParser()) & '-->'.toParser()).map(
     (_) => _lexeme('comment'),
   ),
-  ('<!--'.toParser() & any().star()).map(
+  ('<!--'.toParser() & any().starString()).map(
     (_) => _lexeme('comment', problem: 'unterminated comment'),
   ),
 ].toChoiceParser();
@@ -750,11 +776,11 @@ final _comment = [
 /// A token: a text run up to the next `<`, a comment, a tag, or markup
 /// that does not parse, up to the next `<`.
 final _token = [
-  pattern('^<').plus().map((_) => _lexeme('text')),
+  pattern('^<').plusString().map((_) => _lexeme('text')),
   _comment,
   _open,
   _close,
-  (char('<') & pattern('^<').star()).map(
+  (char('<') & pattern('^<').starString()).map(
     (_) => _lexeme('error', problem: 'malformed markup'),
   ),
 ].toChoiceParser();

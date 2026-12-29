@@ -21,6 +21,9 @@ import 'layered.dart';
 /// enough, since one range may have become another, and nor is a marker,
 /// since deriving again may mark an unchanged range afresh. Annotations
 /// take no part: no query it makes returns one.
+///
+/// Reads the whole of both documents, so it costs time in their length, where
+/// the edit itself costs time in the region it affects.
 Result<Change<T>> kept<T>(
   Layered<T> document,
   Edit<T> change, {
@@ -55,7 +58,7 @@ Result<Change<T>> kept<T>(
           final (layer, attributes, under) = pair.$2;
           final (other, those, beneath) = after[pair.$1];
           return layer != other ||
-              !_alike(attributes, those) ||
+              !alike(attributes, those) ||
               !_matching(under, beneath);
         })) {
       return Failure(Kind.invalid, 'valid: the edit changes the diagnostics');
@@ -120,12 +123,7 @@ bool _matching<T>(List<_Piece<T>> a, List<_Piece<T>> b) =>
     a.indexed.every((pair) {
       final (attributes, items) = pair.$2;
       final (those, others) = b[pair.$1];
-      return _alike(attributes, those) &&
+      return alike(attributes, those) &&
           items.length == others.length &&
           items.indexed.every((item) => item.$2 == others[item.$1]);
     });
-
-/// Whether [a] and [b] hold the same attributes.
-bool _alike(Map<String, Value> a, Map<String, Value> b) =>
-    a.length == b.length &&
-    a.entries.every((entry) => b[entry.key] == entry.value);

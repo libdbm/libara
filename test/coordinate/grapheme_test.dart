@@ -267,7 +267,26 @@ void main() {
       );
       expect((past as Failure<Ranges>).kind, Kind.bounds);
     });
+
+    test('a range of a type that extends ARange is refused', () {
+      final snap = Coordinates.of(Text.of('ab')).snap<_Own>(_Own());
+      expect((snap as Failure<_Own>).kind, Kind.invalid);
+    });
+
+    test('many ranges in one long line segment it once', () {
+      final input = Text.of('ab ' * 10000);
+      final clock = Stopwatch()..start();
+      final ranges = snapped(regex(RegExp('[a-z]+')))(input).unwrap();
+      expect(ranges.length, 10000);
+      // Segmenting the line for each range takes ten times this or more.
+      expect(clock.elapsedMilliseconds, lessThan(2000));
+    });
   });
+}
+
+/// An attributed range of a type the module cannot build again.
+final class _Own extends ARange {
+  _Own() : super.from(span(0, 1), const {});
 }
 
 /// A range of a type the module cannot build again.

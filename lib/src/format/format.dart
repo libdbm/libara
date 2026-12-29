@@ -7,6 +7,7 @@ import 'dart:math';
 
 import '../attributed/attributed.dart';
 import '../layered/layered.dart';
+import '../persistent/document.dart' show placed;
 import '../persistent/persistent.dart';
 import '../range/range.dart';
 import '../sequence/sequence.dart';

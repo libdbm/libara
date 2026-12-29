@@ -125,11 +125,11 @@ final class Replica<T> {
   /// [commands] as a new operation made here: the next replica and the
   /// operation to send to the others.
   ///
-  /// The operation's stamp is greater than every held stamp, so it applies
-  /// to [document] as `Document.transact` does, and fails as that fails,
-  /// with the same kind and message. An empty list, a `Mark` of a marker
-  /// this replica already knows, and an `Unmark` or `Update` of one it does
-  /// not are [Kind.invalid] failures.
+  /// The operation's stamp is greater than every held stamp, so it applies to
+  /// [document] as `Document.transact` does, and fails as that fails, with the
+  /// same kind and message. An empty list, a `Mark` of a marker this replica
+  /// already knows, an `Unmark` or `Update` of one it does not, and a `Move`
+  /// are [Kind.invalid] failures.
   Result<(Replica<T>, Operation<T>)> commit(List<Command<T>> commands) {
     if (commands.isEmpty) {
       return const Failure(Kind.invalid, 'replica: nothing to commit');
@@ -186,14 +186,14 @@ final class Replica<T> {
   /// This replica with [operation] merged, and the commands that turn the
   /// previous [document] into the new one.
   ///
-  /// An operation already held changes nothing. A parent this replica
-  /// does not hold is a [Kind.missing] failure naming it. A stamp more
-  /// than the skew ahead of the clock, a stamp not after every parent's,
-  /// parents not sorted without duplicates, a different operation under a
-  /// held stamp, a `Mark` whose key is not its stamp and place, a marker
-  /// with no key, and an `Unmark` or `Update` of a key not marked in its
-  /// context are [Kind.invalid] failures. A command that does not fit its
-  /// context fails as `Document.transact` reports it there.
+  /// An operation already held changes nothing. A parent this replica does not
+  /// hold is a [Kind.missing] failure naming it. A stamp more than the skew
+  /// ahead of the clock, one whose count is past `0xFFFFFFFF`, one not after
+  /// every parent's, parents not sorted without duplicates, a different
+  /// operation under a held stamp, a `Mark` whose key is not its stamp and
+  /// place, a marker with no key, a `Move`, and an `Unmark` or `Update` of a
+  /// key not marked in its context are [Kind.invalid] failures. A command that
+  /// does not fit its context fails as `Document.transact` reports it there.
   ///
   /// An operation with a stamp below a held one replays from its place:
   /// it and every later operation are applied again to the replay of the
@@ -253,13 +253,7 @@ final class Replica<T> {
       };
     }
     // Out of order: replay from the operation's place.
-    var base = _empty;
-    for (final (held, state) in _states.entries) {
-      if (held.compareTo(stamp) > 0) {
-        break;
-      }
-      base = state;
-    }
+    final base = _states.before(stamp) ?? _empty;
     final _State<T> placed;
     final Map<Key, Marker> created;
     switch (_step(operation, base)) {

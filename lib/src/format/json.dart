@@ -18,8 +18,8 @@ final class Limits {
     this.depth,
   });
 
-  /// Items in any version. Loading checks it after each replayed command,
-  /// so a short history cannot expand past it.
+  /// Items in any version. Loading checks it before each version is
+  /// replayed, so a short history cannot expand past it.
   final int? items;
 
   /// Items decoded in all: those of the first version and those of every
@@ -41,15 +41,17 @@ final class Limits {
   final int? depth;
 }
 
-/// Whether [count] is past [bound], when there is one.
-bool _over(int? bound, int count) => bound != null && count > bound;
+/// Whether [count] is past [bound], when there is one. Shared with the
+/// replica module; not exported from the package.
+bool over(int? bound, int count) => bound != null && count > bound;
 
-/// The failure at [path] for [count] past the bound called [name].
-Failure<V> _exceeds<V>(String path, String name, int count, int? bound) =>
+/// The failure at [path] for [count] past the bound called [name]. Shared
+/// with the replica module; not exported from the package.
+Failure<V> exceeds<V>(String path, String name, int count, int? bound) =>
     Failure(Kind.invalid, '$path: $name: $count exceeds $bound');
 
 /// A `Document<T>` as a JSON value, built only from maps, lists, strings,
-/// integers, booleans, and `null`
+/// integers, booleans, and `null`.
 ///
 /// The current version's markers get ids in the order of
 /// [Document.markers]. With [history], the value holds version 0 and the
@@ -93,8 +95,10 @@ final class JSONFormat<T> implements Format<Document<T>, Object?> {
 /// for a value that is not a code point or a surrogate pair that would
 /// merge.
 Result<String> _string(Iterable<int> points) {
+  final list = points.toList(growable: false);
   var high = false;
-  for (final (position, point) in points.indexed) {
+  for (var position = 0; position < list.length; position++) {
+    final point = list[position];
     if (point < 0 || point > 0x10FFFF) {
       return Failure(
         Kind.invalid,
@@ -111,7 +115,7 @@ Result<String> _string(Iterable<int> points) {
     }
     high = point >= 0xD800 && point <= 0xDBFF;
   }
-  return Success(String.fromCharCodes(points));
+  return Success(String.fromCharCodes(list));
 }
 
 /// [document] as a JSON value; see [JSONFormat].
@@ -121,8 +125,11 @@ Result<Map<String, Object?>> _save<T>(
   bool history,
   Limits limits,
 ) {
+  final marks = document.markers;
+  // Without a history the only ids are the marks' places, counted below.
   final ids = <Marker, int>{
-    for (final (id, (marker, _)) in document.markers.indexed) marker: id,
+    if (history)
+      for (final (id, (marker, _)) in marks.indexed) marker: id,
   };
   int id(Marker marker) => ids.putIfAbsent(marker, () => ids.length);
   final chain = [document];
@@ -133,12 +140,12 @@ Result<Map<String, Object?>> _save<T>(
     }
   }
   final base = chain.last;
-  if (_over(limits.items, base.length)) {
-    return _exceeds('format: items', 'items', base.length, limits.items);
+  if (over(limits.items, base.length)) {
+    return exceeds('format: items', 'items', base.length, limits.items);
   }
   var payload = base.length;
-  if (_over(limits.payload, payload)) {
-    return _exceeds('format: items', 'payload', payload, limits.payload);
+  if (over(limits.payload, payload)) {
+    return exceeds('format: items', 'payload', payload, limits.payload);
   }
   final json = <String, Object?>{'libara': 1};
   switch (_written(format, base, 'items', limits.depth)) {
@@ -147,22 +154,19 @@ Result<Map<String, Object?>> _save<T>(
     case Success(:final value):
       json['items'] = value;
   }
-  final marked = base.markers;
-  if (_over(limits.markers, marked.length)) {
-    return _exceeds(
-      'format: markers',
-      'markers',
-      marked.length,
-      limits.markers,
-    );
+  final marked = history ? base.markers : marks;
+  if (over(limits.markers, marked.length)) {
+    return exceeds('format: markers', 'markers', marked.length, limits.markers);
   }
   final markers = <Object?>[];
   for (final (index, (marker, range)) in marked.indexed) {
-    switch (_range(range, base.gravity(marker)!, limits)) {
+    switch (_range(range, base.gravity(marker)!, limits, {
+      'id': history ? id(marker) : index,
+    })) {
       case Failure(:final kind, :final message):
         return Failure(kind, 'format: markers[$index].$message');
       case Success(:final value):
-        markers.add({'id': id(marker), ...value});
+        markers.add(value);
     }
   }
   json['markers'] = markers;
@@ -171,12 +175,12 @@ Result<Map<String, Object?>> _save<T>(
     var total = 0;
     for (final (index, version) in chain.reversed.skip(1).indexed) {
       final path = 'format: history[$index]';
-      if (_over(limits.items, version.length)) {
-        return _exceeds(path, 'items', version.length, limits.items);
+      if (over(limits.items, version.length)) {
+        return exceeds(path, 'items', version.length, limits.items);
       }
       total += version.commands.length;
-      if (_over(limits.commands, total)) {
-        return _exceeds(path, 'commands', total, limits.commands);
+      if (over(limits.commands, total)) {
+        return exceeds(path, 'commands', total, limits.commands);
       }
       final commands = <Object?>[];
       for (final (position, command) in version.commands.indexed) {
@@ -184,8 +188,8 @@ Result<Map<String, Object?>> _save<T>(
           Insert(:final items) || Replace(:final items) => items.length,
           _ => 0,
         };
-        if (_over(limits.payload, payload)) {
-          return _exceeds(
+        if (over(limits.payload, payload)) {
+          return exceeds(
             'format: history[$index][$position]',
             'payload',
             payload,
@@ -205,8 +209,8 @@ Result<Map<String, Object?>> _save<T>(
       versions.add(commands);
     }
     json['history'] = versions;
-    if (_over(limits.markers, ids.length)) {
-      return _exceeds('format: history', 'markers', ids.length, limits.markers);
+    if (over(limits.markers, ids.length)) {
+      return exceeds('format: history', 'markers', ids.length, limits.markers);
     }
   }
   return Success(json);
@@ -239,18 +243,21 @@ final class AnnotationsFormat {
     for (var layer = 1; layer <= document.depth; layer++) {
       count += document.annotations(layer).length;
     }
-    if (_over(limits.markers, count)) {
-      return _exceeds('annotations', 'markers', count, limits.markers);
+    if (over(limits.markers, count)) {
+      return exceeds('annotations', 'markers', count, limits.markers);
     }
     final entries = <Object?>[];
     for (var layer = 1; layer <= document.depth; layer++) {
       for (final (marker, range) in document.annotations(layer)) {
         final at = 'annotations[${entries.length}]';
-        switch (_range(range, document.gravity(layer, marker)!, limits)) {
+        switch (_range(range, document.gravity(layer, marker)!, limits, {
+          'layer': layer,
+          'id': entries.length,
+        })) {
           case Failure(:final kind, :final message):
             return Failure(kind, '$at.$message');
           case Success(:final value):
-            entries.add({'layer': layer, 'id': entries.length, ...value});
+            entries.add(value);
         }
       }
     }
@@ -261,9 +268,10 @@ final class AnnotationsFormat {
   /// the annotations were saved beside, with every annotation [form] holds
   /// marked, and one fresh [Marker] per saved id, in id order. A form of the
   /// wrong shape, an unknown gravity, a repeated id, a layer outside
-  /// `1..depth`, or a range outside its layer's items is a [Kind.syntax]
-  /// failure naming the entry, and more entries than `limits.markers` a
-  /// [Kind.invalid] one, found before any entry is read; nothing is marked.
+  /// `1..depth`, or a range past the end of its layer's items is a
+  /// [Kind.syntax] failure naming the entry. A negative range is a
+  /// [Kind.invalid] one, and so are more entries than `limits.markers`,
+  /// found before any entry is read. Nothing is marked.
   Result<(Layered<T>, List<Marker>)> restore<T>(
     Layered<T> document,
     Object? form,
@@ -277,13 +285,19 @@ final class AnnotationsFormat {
     }
     final entries = form['annotations']! as List<Object?>;
     // Before any entry is read, so a long form costs nothing past the bound.
-    if (_over(limits.markers, entries.length)) {
-      return _exceeds('annotations', 'markers', entries.length, limits.markers);
+    if (over(limits.markers, entries.length)) {
+      return exceeds('annotations', 'markers', entries.length, limits.markers);
     }
+    // The length of each layer, from 1, read once for them all.
+    final lengths = [
+      document.items.length,
+      for (var layer = 2; layer <= document.depth; layer++)
+        document.layer(layer).length,
+    ];
     final read = <(int, int, ARange, Gravity, Gravity)>[];
     for (final (index, entry) in entries.indexed) {
       final at = 'annotations[$index]';
-      switch (_annotation(document, entry, at, limits)) {
+      switch (_annotation(lengths, entry, at, limits)) {
         case Failure(:final kind, :final message):
           return Failure(kind, message);
         case Success(:final value):
@@ -309,10 +323,10 @@ final class AnnotationsFormat {
   }
 }
 
-/// The annotation [json] holds, for [document], as its layer, id, range,
-/// and gravities, or the failure at [path].
-Result<(int, int, ARange, Gravity, Gravity)> _annotation<T>(
-  Layered<T> document,
+/// The annotation [json] holds, for a document whose layers have [lengths],
+/// as its layer, id, range, and gravities, or the failure at [path].
+Result<(int, int, ARange, Gravity, Gravity)> _annotation(
+  List<int> lengths,
   Object? json,
   String path,
   Limits limits,
@@ -321,17 +335,15 @@ Result<(int, int, ARange, Gravity, Gravity)> _annotation<T>(
     return Failure(Kind.syntax, '$path: expected an object');
   }
   final (layer, id) = (json['layer'], json['id']);
-  if (layer is! int || layer < 1 || layer > document.depth) {
-    return Failure(Kind.syntax, '$path.layer: expected 1..${document.depth}');
+  if (layer is! int || layer < 1 || layer > lengths.length) {
+    return Failure(Kind.syntax, '$path.layer: expected 1..${lengths.length}');
   }
   if (id is! int) {
     return Failure(Kind.syntax, '$path.id: expected an integer');
   }
-  final length = layer == 1
-      ? document.items.length
-      : document.layer(layer).length;
+  final length = lengths[layer - 1];
   return _span(json['range'], '$path.range').flatMap(
-    (span) => span.$1 + span.$2 > length
+    (span) => span.$1 > length || span.$2 > length - span.$1
         ? Failure(
             Kind.syntax,
             '$path.range: [${span.$1}, ${span.$2}] is outside 0..$length',
@@ -357,18 +369,19 @@ Result<(int, int, ARange, Gravity, Gravity)> _annotation<T>(
   );
 }
 
-/// The range, gravities, and attributes of a marker or a mark command.
+/// [json], a new map saying whose they are, with the range, gravities, and
+/// attributes of a marker or a mark command added.
 Result<Map<String, Object?>> _range(
   ARange range,
   ({Gravity start, Gravity end}) gravity,
   Limits limits,
+  Map<String, Object?> json,
 ) => _values(range.attributes, limits.attributes).map(
-  (attributes) => {
-    'range': [range.start, range.length],
-    'start': gravity.start.name,
-    'end': gravity.end.name,
-    'attributes': attributes,
-  },
+  (attributes) => json
+    ..['range'] = [range.start, range.length]
+    ..['start'] = gravity.start.name
+    ..['end'] = gravity.end.name
+    ..['attributes'] = attributes,
 );
 
 /// [attributes] as JSON values, or a failure, with the path from
@@ -378,8 +391,8 @@ Result<Map<String, Object?>> _values(
   Map<String, Value> attributes,
   int? bound,
 ) {
-  if (_over(bound, attributes.length)) {
-    return _exceeds('attributes', 'attributes', attributes.length, bound);
+  if (over(bound, attributes.length)) {
+    return exceeds('attributes', 'attributes', attributes.length, bound);
   }
   final json = <String, Object?>{};
   for (final MapEntry(key: name, value: value) in attributes.entries) {
@@ -430,10 +443,12 @@ Result<Map<String, Object?>> write<T>(
         'items': items,
       },
     ),
-  Mark(:final marker, :final range, :final start, :final end) => _range(range, (
-    start: start,
-    end: end,
-  ), limits).map((json) => {'command': 'mark', 'id': id(marker), ...json}),
+  Mark(:final marker, :final range, :final start, :final end) => _range(
+    range,
+    (start: start, end: end),
+    limits,
+    {'command': 'mark', 'id': id(marker)},
+  ),
   Unmark(:final marker) => Success({'command': 'unmark', 'id': id(marker)}),
   Move(:final span, :final to, :final crossings) => Success({
     'command': 'move',
@@ -522,21 +537,21 @@ Result<(Document<T>, List<Marker>)> _load<T>(
     return Failure(Kind.invalid, 'format: unsupported version $version');
   }
   return _decoded(format, json['items'], 'format: items').flatMap((items) {
-    if (_over(limits.items, items.length)) {
-      return _exceeds('format: items', 'items', items.length, limits.items);
+    if (over(limits.items, items.length)) {
+      return exceeds('format: items', 'items', items.length, limits.items);
     }
     var payload = items.length;
-    if (_over(limits.payload, payload)) {
-      return _exceeds('format: items', 'payload', payload, limits.payload);
+    if (over(limits.payload, payload)) {
+      return exceeds('format: items', 'payload', payload, limits.payload);
     }
     final ids = <_Id>[];
-    final base = <_Build<T>>[];
+    final marks = <Mark<T> Function(List<Marker> markers)>[];
     final entries = json['markers'];
     if (entries is! List<Object?>) {
       return const Failure(Kind.syntax, 'format: markers: expected a list');
     }
-    if (_over(limits.markers, entries.length)) {
-      return _exceeds(
+    if (over(limits.markers, entries.length)) {
+      return exceeds(
         'format: markers',
         'markers',
         entries.length,
@@ -545,22 +560,18 @@ Result<(Document<T>, List<Marker>)> _load<T>(
     }
     final seen = <int>{};
     for (final (index, entry) in entries.indexed) {
-      final path = 'markers[$index]';
-      switch (_mark<T>(
-        entry,
-        path,
-        items.length,
-        limits.attributes,
-        _integer,
-      )) {
+      // Read without its path, which only a failure needs.
+      switch (_mark<T>(entry, items.length, limits.attributes, _integer)) {
         case Failure(:final kind, :final message):
-          return Failure(kind, 'format: $message');
+          return Failure(kind, 'format: markers[$index]$message');
         case Success(value: (final id, final build)):
           if (!seen.add(id)) {
-            return Failure(Kind.invalid, 'format: $path.id: repeated id $id');
+            return Failure(
+              Kind.invalid,
+              'format: markers[$index].id: repeated id $id',
+            );
           }
-          ids.add((id, '$path.id'));
-          base.add(build);
+          marks.add(build);
       }
     }
     final steps = <List<_Read<T>>>[];
@@ -578,8 +589,8 @@ Result<(Document<T>, List<Marker>)> _load<T>(
           );
         }
         total += commands.length;
-        if (_over(limits.commands, total)) {
-          return _exceeds(
+        if (over(limits.commands, total)) {
+          return exceeds(
             'format: history[$index]',
             'commands',
             total,
@@ -599,8 +610,8 @@ Result<(Document<T>, List<Marker>)> _load<T>(
               return Failure(kind, 'format: $message');
             case Success(:final value):
               payload += value.$4;
-              if (_over(limits.payload, payload)) {
-                return _exceeds(
+              if (over(limits.payload, payload)) {
+                return exceeds(
                   'format: history[$index][$position]',
                   'payload',
                   payload,
@@ -614,9 +625,20 @@ Result<(Document<T>, List<Marker>)> _load<T>(
         steps.add(step);
       }
     }
-    final count = {for (final (id, _) in ids) id}.length;
-    if (_over(limits.markers, count)) {
-      return _exceeds('format: history', 'markers', count, limits.markers);
+    // Those of the marks, in their order, then those of the history.
+    final held = seen.toList();
+    seen.addAll([for (final (id, _) in ids) id]);
+    final count = seen.length;
+    if (over(limits.markers, count)) {
+      return exceeds('format: history', 'markers', count, limits.markers);
+    }
+    for (final (index, id) in held.indexed) {
+      if (id < 0 || id >= count) {
+        return Failure(
+          Kind.invalid,
+          'format: markers[$index].id: unknown id $id',
+        );
+      }
     }
     for (final (id, path) in ids) {
       if (id < 0 || id >= count) {
@@ -625,12 +647,13 @@ Result<(Document<T>, List<Marker>)> _load<T>(
     }
     final markers = List.generate(count, (_) => Marker());
     Document<T> document;
-    switch (Document.of(items)
-        .transact([for (final build in base) build(markers)])) {
+    switch (placed(Document.of(items), [
+      for (final build in marks) build(markers),
+    ])) {
       case Failure(:final kind, :final message):
         return Failure(kind, 'format: markers: $message');
       case Success(:final value):
-        document = value.compact();
+        document = value;
     }
     var length = items.length;
     for (final (index, step) in steps.indexed) {
@@ -638,8 +661,8 @@ Result<(Document<T>, List<Marker>)> _load<T>(
       // its span, and replay fails anyway when it removes less.
       for (final (position, (_, _, removed, added)) in step.indexed) {
         length = max(0, length - removed) + added;
-        if (_over(limits.items, length)) {
-          return _exceeds(
+        if (over(limits.items, length)) {
+          return exceeds(
             'format: history[$index][$position]',
             'items',
             length,
@@ -662,62 +685,50 @@ Result<(Document<T>, List<Marker>)> _load<T>(
 
 /// The id of the marker [json] describes, read by [ids], and how to build
 /// its mark. With [length], the range must fit that many items. [bound]
-/// limits its attributes.
-Result<(int, _Build<T>)> _mark<T>(
+/// limits its attributes. A failure's message starts with the path from
+/// [json], so that no path is made for a marker that reads.
+Result<(int, Mark<T> Function(List<Marker> markers))> _mark<T>(
   Object? json,
-  String path,
   int? length,
   int? bound,
   _Ids ids,
 ) {
   if (json is! Map<String, Object?>) {
-    return Failure(Kind.syntax, '$path: expected an object');
+    return const Failure(Kind.syntax, ': expected an object');
   }
-  return ids(
-    json['id'],
-    '$path.id',
-  ).flatMap((id) => _marked<T>(json, path, length, bound, id));
-}
-
-/// [_mark] once its [id] is read.
-Result<(int, _Build<T>)> _marked<T>(
-  Map<String, Object?> json,
-  String path,
-  int? length,
-  int? bound,
-  int id,
-) {
-  return _span(json['range'], '$path.range').flatMap((span) {
-    final (start, size) = span;
-    if (length != null && (start > length || size > length - start)) {
-      return Failure(
-        Kind.invalid,
-        '$path.range: [$start, $size] does not fit $length items',
-      );
-    }
-    return _gravity(json['start'], '$path.start').flatMap(
-      (first) => _gravity(json['end'], '$path.end').flatMap(
-        (last) =>
-            _attributes(json['attributes'], '$path.attributes', bound).flatMap(
-              (attributes) =>
-                  _prefix(
-                    ARange.create(start, size, attributes: attributes),
-                    '$path.range',
-                  ).map(
-                    (range) => (
-                      id,
-                      (markers) => Mark<T>.of(
-                        markers[id],
-                        range,
-                        start: first,
-                        end: last,
+  return ids(json['id'], '.id').flatMap(
+    (id) => _span(json['range'], '.range').flatMap((span) {
+      final (start, size) = span;
+      if (length != null && (start > length || size > length - start)) {
+        return Failure(
+          Kind.invalid,
+          '.range: [$start, $size] does not fit $length items',
+        );
+      }
+      return _gravity(json['start'], '.start').flatMap(
+        (first) => _gravity(json['end'], '.end').flatMap(
+          (last) =>
+              _attributes(json['attributes'], '.attributes', bound).flatMap(
+                (attributes) =>
+                    _prefix(
+                      ARange.create(start, size, attributes: attributes),
+                      '.range',
+                    ).map(
+                      (range) => (
+                        id,
+                        (markers) => Mark<T>.of(
+                          markers[id],
+                          range,
+                          start: first,
+                          end: last,
+                        ),
                       ),
                     ),
-                  ),
-            ),
-      ),
-    );
-  });
+              ),
+        ),
+      );
+    }),
+  );
 }
 
 /// The command [json] describes, with at most [bound] attributes and its
@@ -777,13 +788,15 @@ read<T>(
       ),
       _ => Failure(Kind.syntax, '$path.to: expected an integer'),
     },
-    'mark' => _mark<T>(
-      json,
-      path,
-      null,
-      bound,
-      ids,
-    ).map((parsed) => ([(parsed.$1, '$path.id')], parsed.$2, 0, 0)),
+    'mark' => switch (_mark<T>(json, null, bound, ids)) {
+      Failure(:final kind, :final message) => Failure(kind, '$path$message'),
+      Success(value: (final id, final build)) => Success((
+        [(id, '$path.id')],
+        build,
+        0,
+        0,
+      )),
+    },
     'unmark' => id().map(
       (id) => ([(id, '$path.id')], (markers) => Unmark<T>(markers[id]), 0, 0),
     ),
@@ -826,14 +839,15 @@ Result<Map<String, Value>> _attributes(Object? json, String path, int? bound) {
   if (json is! Map<String, Object?>) {
     return Failure(Kind.syntax, '$path: expected an object');
   }
-  if (_over(bound, json.length)) {
-    return _exceeds(path, 'attributes', json.length, bound);
+  if (over(bound, json.length)) {
+    return exceeds(path, 'attributes', json.length, bound);
   }
   final attributes = <String, Value>{};
   for (final MapEntry(key: name, value: value) in json.entries) {
     final Value? decoded = switch (value) {
       final String text => Str(Text.of(text)),
-      final int number => Num(number),
+      // In JavaScript an infinite number is an integer too.
+      final int number when number.isFinite => Num(number),
       final bool flag => Bool(flag),
       null => const Nil(),
       _ => null,
@@ -896,7 +910,7 @@ Result<Sequence<T>> _decoded<T>(
 ///
 /// The walk keeps its own stack, so nesting of any depth costs heap rather
 /// than the Dart stack, and visits in the order a recursive walk would, so
-/// the first failure is the same. Paths are built only for a failure.
+/// the first failure is the same. Whole paths are built only for a failure.
 Result<void> _json(Object? value, String path, int? bound) {
   // The lists and maps around the part being checked.
   final open = Set<Object>.identity();
@@ -937,8 +951,8 @@ Result<void> _json(Object? value, String path, int? bound) {
             '${at(place)}: the list contains itself',
           );
         }
-        if (_over(bound, _Place.depth(place) + 1)) {
-          return _exceeds(at(place), 'depth', _Place.depth(place) + 1, bound);
+        if (over(bound, _Place.depth(place) + 1)) {
+          return exceeds(at(place), 'depth', _Place.depth(place) + 1, bound);
         }
         pending.add((list, place, _Visit.leave));
         for (var index = list.length - 1; index >= 0; index--) {
@@ -948,8 +962,8 @@ Result<void> _json(Object? value, String path, int? bound) {
         if (!open.add(map)) {
           return Failure(Kind.invalid, '${at(place)}: the map contains itself');
         }
-        if (_over(bound, _Place.depth(place) + 1)) {
-          return _exceeds(at(place), 'depth', _Place.depth(place) + 1, bound);
+        if (over(bound, _Place.depth(place) + 1)) {
+          return exceeds(at(place), 'depth', _Place.depth(place) + 1, bound);
         }
         pending.add((map, place, _Visit.leave));
         for (final entry in map.entries.toList().reversed) {

@@ -11,7 +11,7 @@ final class Text with SequenceBase<int> implements Comparable<Text> {
   Text._(this._points);
 
   /// The code points of [source].
-  Text.of(String source) : this._(Items.of(source.runes));
+  Text.of(String source) : this._(Items.of(_decoded(source)));
 
   final Items<int> _points;
 
@@ -73,6 +73,25 @@ final class Text with SequenceBase<int> implements Comparable<Text> {
 
   @override
   String toString() => String.fromCharCodes(items);
+
+  /// The code points of [source], as its `runes` gives them, read without
+  /// an iterator.
+  static List<int> _decoded(String source) {
+    final points = List.filled(source.length, 0);
+    var count = 0;
+    for (var index = 0; index < source.length; index++) {
+      var point = source.codeUnitAt(index);
+      if (point & 0xFC00 == 0xD800 && index + 1 < source.length) {
+        final next = source.codeUnitAt(index + 1);
+        if (next & 0xFC00 == 0xDC00) {
+          point = 0x10000 + ((point & 0x3FF) << 10) + (next & 0x3FF);
+          index++;
+        }
+      }
+      points[count++] = point;
+    }
+    return count == points.length ? points : points.sublist(0, count);
+  }
 
   /// A [Kind.invalid] failure for the first of [points] that is not a code
   /// point.

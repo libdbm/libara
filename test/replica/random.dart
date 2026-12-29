@@ -7,10 +7,10 @@ import 'package:libara/src/sequence/sequence.dart';
 
 import '../support.dart';
 
-/// A random transaction of one to four commands of all six kinds, or of
-/// insertions, deletions, and replacements only when [marks] is false,
-/// each fitting [document] after the ones before it, naming only markers
-/// that [document] holds or that the transaction marks.
+/// A random transaction of one to four commands of any kind but `Move`, or of
+/// insertions, deletions, and replacements only when [marks] is false, each
+/// fitting [document] after the ones before it, naming only markers that
+/// [document] holds or that the transaction marks.
 List<Command<int>> transaction(
   Random random,
   Document<int> document, {

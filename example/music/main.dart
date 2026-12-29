@@ -70,8 +70,8 @@ List<Value?> numbers(List<(Marker, ARange)> pairs) => [
 ];
 
 void main() {
-  // The sequence holds notes, not characters. Two phrases each begin with
-  // a pickup before the bar line, so phrases and bars overlap.
+  // The sequence holds notes. Two phrases each begin with a pickup before the
+  // bar line, so phrases and bars overlap.
   final tune = notes('r4 G2 A2 | B4 A2 G2 | A6 r2 | r4 B2 C2 | D4 C2 B2 | G8');
   print('tune: ${score(tune.items)}');
 

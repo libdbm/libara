@@ -14,6 +14,46 @@ Document<int> text(String source) => Document.of(Text.of(source));
 String show(Sequence<int> sequence) => String.fromCharCodes(sequence.items);
 
 void main() {
+  test('a region as long as a range can be holds every range', () {
+    final document = Document.of(Text.of('hello world'))
+        .transact([Mark(tagged(0, 5)), Mark(tagged(6, 5))])
+        .unwrap();
+    // The greatest integer, which JavaScript reads as the nearest it has.
+    final most = int.parse('9223372036854775807');
+    final region = Range.create(0, most).unwrap();
+    expect(document.within(region), hasLength(2));
+    expect(document.overlapping(region).length, 2);
+  });
+
+  test(
+    'ranges that tie are found by an indexed key in the order of markers',
+    () {
+      final document = Document.of(Text.of('abcdef'), indexed: const ['type'])
+          .transact([
+            for (final gravity in [Gravity.left, Gravity.right, Gravity.left])
+              Mark<int>(
+                tagged(1, 2, attributes: {'type': Str(Text.of('a'))}),
+                start: gravity,
+                end: gravity,
+              ),
+          ])
+          .unwrap();
+      final order = [for (final (marker, _) in document.markers) marker];
+      expect(order, hasLength(3));
+      expect([for (final (m, _) in document.having('type')) m], order);
+    },
+  );
+
+  test('a move that moves nothing is logged as it was given', () {
+    final span = Range.create(0, 2).unwrap();
+    final crossings = <Marker, Crossing>{};
+    final document = Document.of(Text.of('abc'))
+        .apply(Move(span, 2, crossings))
+        .unwrap();
+    crossings[Marker()] = Crossing.clamp;
+    expect((document.commands.single as Move).crossings, isEmpty);
+  });
+
   group('a new document', () {
     test('is version 0 with no history', () {
       final document = text('abc');
@@ -514,6 +554,49 @@ void main() {
       expect(document.resolve(mark.marker), tagged(4, 8));
       expect(document.previous!.resolve(mark.marker), tagged(4, 2));
     });
+  });
+
+  test('queries give ranges that tie in the order markers does', () {
+    // Many ranges alike, in both trees, so that only the order they were
+    // found in separates them.
+    var document = text('a' * 20);
+    final random = Random(3);
+    for (var round = 0; round < 60; round++) {
+      final start = 5 + random.nextInt(2);
+      document = document
+          .apply(
+            Mark<int>(
+              tagged(start, 8 - start),
+              start: Gravity.values[random.nextInt(2)],
+            ),
+          )
+          .unwrap();
+    }
+    final all = document.markers;
+    expect(document.within(span(0, 20)), all);
+    expect(document.crossing(7), all);
+    expect(document.overlapping(span(6, 9)).items, [
+      for (final (_, range) in all) range,
+    ]);
+  });
+
+  test('resolveAll costs by the markers asked for, however far apart', () {
+    // Two markers with 30 million made between them: a table as long as
+    // that would take hundreds of megabytes.
+    final first = Marker();
+    for (var made = 0; made < 30000000; made++) {
+      Marker();
+    }
+    final last = Marker();
+    final document = text('abcdef').transact([
+      Mark<int>.of(first, tagged(0, 2)),
+      Mark<int>.of(last, tagged(3, 2)),
+    ]).unwrap();
+    final clock = Stopwatch()..start();
+    for (var round = 0; round < 100; round++) {
+      expect(document.resolveAll([last, first]), [tagged(3, 2), tagged(0, 2)]);
+    }
+    expect(clock.elapsedMilliseconds, lessThan(500));
   });
 
   group('compact', () {

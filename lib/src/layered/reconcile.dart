@@ -20,7 +20,8 @@ extension _Reconciling<T> on Layered<T> {
   Result<(Layered<T>, Delta, Range)> _rederive(int layer, Range changed) {
     final below = _document(layer - 1);
     final document = _upper[layer - 2];
-    switch (_arrange(below, document, [(below, changed)])) {
+    final noted = _annotations[layer - 1];
+    switch (_arrange(below, document, [(below, changed)], noted)) {
       case Failure(:final kind, :final message):
         return Failure(kind, message);
       case Success(value: (final orders, final areas)) when orders.isNotEmpty:
@@ -46,9 +47,14 @@ extension _Reconciling<T> on Layered<T> {
     final below = _document(layer - 1);
     final document = _upper[layer - 2];
     final first = _search(below, document, positions.extent(region.start, 0));
-    final last = _search(below, document, positions.extent(region.end + 1, 0));
+    final last = _search(
+      below,
+      document,
+      positions.extent(region.end + 1, 0),
+      from: first,
+    );
     final run = span(layer, positions.extent(first, last - first));
-    final (:matched, :gone) = _matched(run, wanted, region);
+    final (:matched, :gone) = paired(run, wanted, region);
     final removed = [for (final index in gone) run[index].$1];
     final added = [
       for (final (position, range) in wanted.indexed)
@@ -86,7 +92,7 @@ extension _Reconciling<T> on Layered<T> {
         placed,
         layered,
         stale.isEmpty && fresh.isEmpty
-            ? _flagged[layer - 2]
+            ? null
             : Set<Marker>.unmodifiable({
                 for (final marker in _flagged[layer - 2])
                   if (!stale.contains(marker)) marker,
@@ -97,11 +103,23 @@ extension _Reconciling<T> on Layered<T> {
         created: List.unmodifiable(created),
         removed: List.unmodifiable(removed),
         updated: const <Marker>[],
-        regions: [region],
+        regions: List.unmodifiable([region]),
       ),
-      spots.isEmpty
+      spots.isEmpty && gone.isEmpty
           ? positions.extent(first, 0)
-          : positions.extent(spots.first, spots.last + 1 - spots.first),
+          : _touched(
+              // What went counts too: a range holding the region may stand
+              // between it and the ranges wanted.
+              indices: [for (final index in gone) first + index]..sort(),
+              places: [
+                for (final (rank, spot) in [
+                  for (final (position, spot) in spots.indexed)
+                    if (matched[position] == null) spot,
+                ].indexed)
+                  spot - rank,
+              ],
+              finals: spots,
+            ),
     ));
   }
 
@@ -194,30 +212,23 @@ extension _Reconciling<T> on Layered<T> {
   }
 
   /// This document with [placed] as the layer below [layer], [layered] as
-  /// [layer], and [flags], unmodifiable, as [layer]'s diagnostics.
+  /// [layer], and [flags], unmodifiable, as [layer]'s diagnostics where they
+  /// changed.
   Layered<T> _rebuilt(
     int layer,
     Document<Object?> placed,
     Document<Marker> layered,
-    Set<Marker> flags,
+    Set<Marker>? flags,
   ) {
     final upper = [..._upper];
     upper[layer - 2] = layered;
     if (layer > 2) {
       upper[layer - 3] = placed as Document<Marker>;
     }
-    final flagged = [..._flagged];
-    flagged[layer - 2] = flags;
-    return Layered<T>._(
-      grammar,
-      depth,
+    return _with(
       layer == 2 ? placed as Document<T> : _base,
-      List.unmodifiable(upper),
-      List.unmodifiable(flagged),
-      _annotations,
-      version,
-      previous,
-      changes,
+      upper,
+      flagged: flags == null ? null : ([..._flagged]..[layer - 2] = flags),
     );
   }
 }
@@ -228,34 +239,58 @@ extension _Reconciling<T> on Layered<T> {
 ///
 /// Matching keeps the old order, so the kept items need no reordering.
 /// A range in the run that holds the region stays as it is.
-({List<int?> matched, Set<int> gone}) _matched(
+///
+/// For the library and its tests; hidden from the public `libara` library.
+({List<int?> matched, Set<int> gone}) paired(
   List<(Marker, ARange)> run,
   List<ARange> wanted,
   Range region,
 ) {
-  final unused = <ARange, ListQueue<int>>{};
-  for (final (index, (_, range)) in run.indexed) {
-    if (range.within(region)) {
-      (unused[range] ??= ListQueue()).add(index);
-    }
-  }
+  final held = [
+    for (final (index, (_, range)) in run.indexed)
+      if (range.within(region)) index,
+  ];
+  ARange old(int place) => run[held[place]].$2;
   final matched = List<int?>.filled(wanted.length, null);
+  // Most come out as they were, so the ones alike from the front and from the
+  // back are paired by a look, and only those between are looked up by value.
+  var start = 0;
+  while (start < held.length &&
+      start < wanted.length &&
+      old(start) == wanted[start]) {
+    matched[start] = held[start];
+    start++;
+  }
+  var (end, last) = (held.length, wanted.length);
+  while (end > start && last > start && old(end - 1) == wanted[last - 1]) {
+    end--;
+    last--;
+  }
+  // One between may be alike with those at the back, and comes first.
+  while (end < held.length &&
+      (end > start && byStart(old(end - 1), old(end)) == 0 ||
+          last > start && byStart(wanted[last - 1], wanted[last]) == 0)) {
+    end++;
+    last++;
+  }
+  for (var place = end; place < held.length; place++) {
+    matched[place - end + last] = held[place];
+  }
+  final unused = <ARange, ListQueue<int>>{};
+  for (var place = start; place < end; place++) {
+    (unused[old(place)] ??= ListQueue()).add(held[place]);
+  }
+  final gone = held.sublist(start, end).toSet();
   var latest = -1;
-  for (final (position, range) in wanted.indexed) {
-    final queue = unused[range];
+  for (var position = start; position < last; position++) {
+    final queue = unused[wanted[position]];
     if (queue != null && queue.isNotEmpty && queue.first > latest) {
       latest = queue.removeFirst();
       matched[position] = latest;
+      gone.remove(latest);
     }
   }
-  final kept = {for (final index in matched) ?index};
-  return (
-    matched: matched,
-    gone: {
-      for (final (index, (_, range)) in run.indexed)
-        if (range.within(region) && !kept.contains(index)) index,
-    },
-  );
+  return (matched: matched, gone: gone);
 }
 
 /// The commands that turn [run], the items of a layer from [first],
@@ -300,7 +335,7 @@ extension _Reconciling<T> on Layered<T> {
       final range = wanted[position];
       while (taken < rest.length &&
           !rest[taken].$2.within(region) &&
-          _order(rest[taken].$2, range) < 0) {
+          byStart(rest[taken].$2, range) < 0) {
         taken++;
         placed++;
       }

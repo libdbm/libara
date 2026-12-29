@@ -49,8 +49,8 @@ void main() {
   });
 
   group('operations that store their argument keep the runtime type', () {
-    // Storing a double in a sequence of int would be unsound, so these throw
-    // a TypeError, as Dart's List does. This pins that decision.
+    // Storing a double in a sequence of int would be unsound, so these throw a
+    // TypeError, as Dart's List does.
     test('insert of a wider value throws', () {
       final Sequence<num> items = Items<int>.of([1]);
       expect(() => items.insert(0, 1.5), throwsA(isA<TypeError>()));

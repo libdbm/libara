@@ -20,14 +20,16 @@ graph BT
   coordinate --> constructor
   coordinate --> persistent
   layered --> format
+  format --> layered
   replica --> format
   selector --> layered
 ```
 
-An arrow points from a module to one it imports. Every module also
-imports the ones below its targets; the graph shows the direct
-dependencies that matter. Nothing imports upwards, and there are no
-cycles.
+An arrow points from a module to one it imports. A module may also import those
+below its targets; the graph shows the direct dependencies that matter. Nothing
+else imports upwards, but `format` and `layered` import each other:
+`LayeredFormat` is a `Format`, and `AnnotationsFormat` saves the annotations of
+a `Layered`.
 
 | Module | Purpose | Main public types |
 |---|---|---|
@@ -35,10 +37,10 @@ cycles.
 | `range` | the RANGE type and sequences of ranges | `Range`, `Ranges` |
 | `attributed` | attributed ranges and their values | `ARange`, `Attribute`, `Value`, `Str`, `Num`, `Bool`, `Nil` |
 | `constructor` | range constructors and their composition | `Constructor`, `regex`, `union`, `concat`, `layer` |
-| `persistent` | the versioned, editable document | `Document`, `Command` and its cases, `Marker`, `Gravity`, `edits` |
-| `format` | saving and loading | `Format`, `JSONFormat`, `Limits`, `text` |
+| `persistent` | the versioned, editable document | `Document`, `Command` and its cases, `Marker`, `Gravity`, `Crossing`, `edits` |
+| `format` | saving and loading | `Format`, `JSONFormat`, `AnnotationsFormat`, `Limits`, `text` |
 | `coordinate` | editor coordinates and grapheme clusters | `Coordinates`, `Unit`, `Place`, `Columns`, `snapped` |
-| `layered` | layers of ranges over ranges | `Layered`, `Grammar`, `Derived`, `Derivation`, `Edit`, `Change`, `Delta`, `LayeredFormat` |
+| `layered` | layers of ranges over ranges | `Layered`, `Grammar`, `Derived`, `Derivation`, `Edit`, `Change`, `Delta`, `kept`, `LayeredFormat` |
 | `selector` | CSS-like queries | `Selector`, `Scope` |
 | `replica` | peer-to-peer replication | `Replica`, `Operation`, `Stamp`, `Key`, `OperationFormat` |
 
@@ -47,12 +49,12 @@ The first four modules are the papers' algebra, over immutable values.
 `format` saves it, `coordinate` measures it, `layered` stacks documents,
 `selector` queries them, and `replica` shares one between peers.
 
-`lib/libara.dart` exports every module and hides what is internal:
-`Hierarchy` and the unchecked `extent` from `range`, the content tree's
-measures from `persistent`, the projection helpers from `layered`, the
-shared command reader and writer from `format`, and `Clock` from
-`replica`. Within the package, modules reach these through their `src`
-paths.
+`lib/libara.dart` exports every module and hides what is internal: `alike` and
+`sharing` from `attributed`, `Hierarchy`, `outside` and the unchecked `extent`
+from `range`, the content tree's measures from `persistent`, the projection
+helpers, the steps of deriving a layer again and `check` from `layered`, the
+shared command reader and writer from `format`, and `Clock` from `replica`.
+Within the package, modules reach these through their `src` paths.
 
 ## Shared conventions
 
@@ -64,12 +66,12 @@ Every operation that can fail in an expected way returns a
 `map`, `flatMap`, `fold`, and `or` compose them. A chain that can fail is
 `Result` from end to end; nothing unwraps and throws in the middle.
 
-Code a caller plugs in is caught at its boundary. A `Grammar`'s methods
-and an item `Format` run inside a guard that turns an exception into a `Failure` of kind `invalid`,
-or, while a layered document is first built, into a diagnostic. Only two
-things throw: a `TypeError` from storing a wrong item into a covariant
-sequence, as Dart's `List` does, and an exception from a callback passed
-to `Result.map` or `flatMap`.
+Code a caller plugs in is caught at its boundary. A `Grammar`'s methods and an
+item `Format` run inside a guard that turns an exception into a `Failure` of
+kind `invalid`, or, while a layered document is first built, into a diagnostic.
+Only two things throw: a `TypeError` from storing a wrong item into a covariant
+sequence, as Dart's `List` does, and an exception from a callback passed to
+`Result.map` or `flatMap`.
 
 ### Immutability and persistence
 
@@ -126,7 +128,9 @@ graph LR
   it. Each endpoint also carries a **label**, a stable key in endpoint
   order that edits never change.
 - The **marker index** maps each `Marker` to the labels of its two
-  endpoints, their gravities, and the range's attributes.
+  endpoints, their gravities, and the range's attributes. A document made
+  to index attribute keys has one more tree for each, of the markers whose
+  ranges say it.
 - The **log** is the list of commands that made this version, so `map`
   can carry a position forward, and the saved history can be replayed.
 
@@ -136,10 +140,10 @@ labels in the index, then the positions in the endpoint trees, and builds
 the `ARange`. Every query (`at`, `overlapping`, `within`, `crossing`,
 `markers`) reads the endpoint trees and resolves what it finds.
 
-Commands are a sealed hierarchy: `Insert`, `Delete`, `Replace` edit the
+Commands are a sealed hierarchy: `Insert`, `Delete`, `Replace`, `Move` edit the
 items; `Mark`, `Unmark`, `Update` edit the ranges. `apply` makes one new
-version, `transact` makes one version from many commands, and
-`apply(flatten: true)` coalesces a command into the current version.
+version, `transact` makes one version from many commands, and `apply(flatten:
+true)` coalesces a command into the current version.
 
 `Document<T>` is itself a `Sequence<T>`, so constructors, selectors, and
 coordinates take it wherever they take a sequence.
@@ -174,18 +178,27 @@ The caller's `Grammar<T>` gives the layers meaning:
 - `affected(document, layer, changed)`, the region an edit touches;
 - `edit(document, change)`, for an `Edit` above layer 1, a `Derivation`
   that carries it out as edits one layer down, or a `Failure` that refuses
-  it.
+  it;
+- `valid(document, change)`, whether a text edit leaves the markup and its
+  diagnostics as they stand;
+- `escaped(text)`, the text written so that it is read as text;
+- `crossing(document, layer, range)`, what a move does with a range it cuts.
+
+`Edit.annotation` marks a range of the caller's own on any layer, which no
+grammar derives or sees.
 
 An `Edit(layer, command)` reuses the document commands. `apply` and
 `transact` return a `Change`: the new version and, per layer, a `Delta`
 of ranges created, removed, and updated, and the regions derived again.
 `LayeredFormat` saves only layer 1, since the grammar rebuilds the rest.
 
-The layered module is split by job: `layered.dart` holds the class, its
-queries, and the edit entry points; `region.dart` computes regions;
-`reconcile.dart` derives a layer again and matches the result to what
-was there; `settle.dart` carries out structural edits; `delta.dart` merges
-and maps deltas; `projection.dart` projects ranges down to layer 1.
+The layered module is split by job: `layered.dart` holds the class, its queries,
+and the edit entry points; `region.dart` computes regions; `reconcile.dart`
+derives a layer again and matches the result to what was there; `settle.dart`
+carries out structural edits; `delta.dart` merges and maps deltas;
+`projection.dart` projects ranges down to layer 1; `grammar.dart` holds the
+`Grammar` interface, `kept.dart` the check behind `valid`, and `format.dart`
+`LayeredFormat`.
 
 ## Selectors
 
@@ -241,3 +254,6 @@ demand. `test/readme_test.dart` checks that the README example is
 push: analysis with infos fatal, formatting, the tests on the VM with at
 least 95% line coverage of `lib/src`, the tests under Chrome, and the
 `dart doc` build with no warnings.
+
+`tool/compare.sh` times this copy against another, with `benchmark/main.dart`
+compiled ahead of time from each.

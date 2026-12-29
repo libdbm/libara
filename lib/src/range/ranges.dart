@@ -1,4 +1,5 @@
 import '../sequence/sequence.dart';
+import 'order.dart';
 import 'range.dart';
 
 /// The first range at a position and the ranges whose parent it is.
@@ -54,9 +55,7 @@ final class Ranges with SequenceBase<Range> {
   /// Ascending by start, ties by ascending length: the paper's StartOrder.
   ///
   /// Stable, so ranges with equal start and length keep their order.
-  Ranges startOrder() => _sort(
-    (a, b) => a.start != b.start ? a.start - b.start : a.length - b.length,
-  );
+  Ranges startOrder() => _sort(byStart);
 
   /// Ascending by end, ties by ascending length: the paper's EndOrder.
   ///
@@ -137,24 +136,9 @@ final class Ranges with SequenceBase<Range> {
     return families;
   }
 
-  /// A stable sort. Dart's [List.sort] is not guaranteed stable, so ties
-  /// are broken by original position.
   Ranges _sort(int Function(Range a, Range b) compare) {
-    // Ranges a grammar reads come in order, and a stable sort leaves
-    // ranges in order as they are, so a look saves the sorting.
-    final list = items.toList();
-    var ordered = true;
-    for (var at = 1; at < list.length && ordered; at++) {
-      ordered = compare(list[at - 1], list[at]) <= 0;
-    }
-    if (ordered) {
-      return Ranges.of(list);
-    }
-    final indexed = items.indexed.toList()
-      ..sort((a, b) {
-        final order = compare(a.$2, b.$2);
-        return order != 0 ? order : a.$1 - b.$1;
-      });
-    return Ranges.of(indexed.map((pair) => pair.$2));
+    final list = _ranges.items as List<Range>;
+    final sorted = stable(list, compare);
+    return identical(sorted, list) ? this : Ranges.of(sorted);
   }
 }

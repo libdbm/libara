@@ -8,8 +8,10 @@ import 'dart:math';
 
 import '../attributed/attributed.dart';
 import '../persistent/anchors.dart';
-import '../persistent/document.dart' as persistent show check, placed;
+import '../persistent/document.dart' as persistent show begun, check, placed;
+import '../persistent/index.dart';
 import '../persistent/persistent.dart';
+import '../range/order.dart';
 import '../range/range.dart';
 import '../range/range.dart' as positions show extent;
 import '../sequence/sequence.dart';
@@ -130,7 +132,7 @@ final class Layered<T> {
       Document.of(items, indexed: indexed),
       const [],
       const [],
-      List.unmodifiable(List.filled(depth, const <Marker>{})),
+      List.filled(depth, const _Notes()),
       0,
       null,
       const [],
@@ -162,10 +164,11 @@ final class Layered<T> {
 
   /// For each layer from 1, the markers on its document that are
   /// annotations: ranges over its items the caller owns, which are neither
-  /// ranges of the layer above nor diagnostics.
-  final List<Set<Marker>> _annotations;
+  /// ranges of the layer above nor diagnostics. Persistent, so that marking
+  /// one costs the same however many there are.
+  final List<_Notes> _annotations;
 
-  /// 0 for a derived document, one more for each edit.
+  /// 0 for a derived document, else one more than [previous]'s.
   final int version;
 
   /// The version this one was derived from, or `null` for version 0.
@@ -212,11 +215,19 @@ final class Layered<T> {
     if (layer < 2 || layer > _built) {
       return const [];
     }
-    final below = _document(layer - 1);
-    return List.unmodifiable([
-      for (final marker in _upper[layer - 2].items)
-        (marker, below.resolve(marker)!),
-    ]);
+    return _resolved(layer, _upper[layer - 2].items.toList());
+  }
+
+  /// Each of [markers], of layer [layer], with its range, in their order.
+  List<(Marker, ARange)> _resolved(int layer, List<Marker> markers) {
+    final ranges = _document(layer - 1).resolveAll(markers);
+    return _view(
+      List.generate(
+        markers.length,
+        (index) => (markers[index], ranges[index]!),
+        growable: false,
+      ),
+    );
   }
 
   /// Layer [layer]'s ranges in the layer's item order, over the items of
@@ -225,14 +236,21 @@ final class Layered<T> {
       Ranges.of([for (final (_, range) in markers(layer)) range]);
 
   /// Where layer [layer] could not be derived, in start order: ranges over
-  /// the items of the layer below, each with a `message` attribute.
-  Ranges diagnostics(int layer) {
+  /// the items of the layer below, each with a `message` attribute. Where
+  /// [region] is given, only those lying within it, its ends included, at a
+  /// cost that follows the ranges there, as [Document.within]'s does.
+  Ranges diagnostics(int layer, [Range? region]) {
     if (layer < 2 || layer > _built) {
       return Ranges.empty();
     }
     final below = _document(layer - 1);
+    final flagged = _flagged[layer - 2];
     return Ranges.of([
-      for (final marker in _flagged[layer - 2]) below.resolve(marker)!,
+      if (region == null)
+        for (final marker in flagged) below.resolve(marker)!
+      else if (flagged.isNotEmpty)
+        for (final (marker, range) in below.within(region))
+          if (flagged.contains(marker)) range,
     ]).startOrder();
   }
 
@@ -271,17 +289,8 @@ final class Layered<T> {
   /// the cost follows the ranges found, as [Document.having]'s does; the
   /// layer's diagnostics and the annotations over the layer below are not
   /// among them.
-  List<(Marker, ARange)> having(int layer, String key) {
-    if (layer < 2 || layer > _built) {
-      return const [];
-    }
-    final flagged = _flagged[layer - 2];
-    final noted = _annotations[layer - 2];
-    return List.unmodifiable([
-      for (final pair in _document(layer - 1).having(key))
-        if (!flagged.contains(pair.$1) && !noted.contains(pair.$1)) pair,
-    ]);
-  }
+  List<(Marker, ARange)> having(int layer, String key) =>
+      _ranges(layer, (document) => document.having(key));
 
   /// Layer [layer]'s items at the indices in [indices], clamped to the
   /// layer, each with its marker, in the layer's order: a region of the
@@ -290,20 +299,10 @@ final class Layered<T> {
     if (layer < 2 || layer > _built) {
       return const [];
     }
-    final below = _document(layer - 1);
-    final items = _upper[layer - 2];
-    final markers = [
-      for (
-        var index = indices.start;
-        index < min(indices.end, items.length);
-        index++
-      )
-        ?items.item(index),
-    ];
-    final ranges = below.resolveAll(markers);
-    return List.unmodifiable([
-      for (var at = 0; at < markers.length; at++) (markers[at], ranges[at]!),
-    ]);
+    return _resolved(
+      layer,
+      _upper[layer - 2].slice(indices.start, indices.length).items.toList(),
+    );
   }
 
   /// The annotations over layer [layer]'s items, each with its marker, in
@@ -317,16 +316,12 @@ final class Layered<T> {
     // Each found by its marker, so the cost is theirs and not the layer's.
     final document = _document(layer);
     final pairs = [
-      for (final marker in _annotations[layer - 1])
+      for (final marker in _annotations[layer - 1].markers)
         (marker, document.resolve(marker)!),
     ];
-    final order = List.generate(pairs.length, (index) => index)
-      ..sort((a, b) {
-        final (x, y) = (pairs[a].$2, pairs[b].$2);
-        final by = x.start != y.start ? x.start - y.start : x.length - y.length;
-        return by != 0 ? by : a - b;
-      });
-    return List.unmodifiable([for (final index in order) pairs[index]]);
+    return _view(
+      stable<(Marker, ARange)>(pairs, (a, b) => byStart(a.$2, b.$2)),
+    );
   }
 
   /// The gravities of the annotation under [marker] over layer [layer]'s
@@ -343,12 +338,12 @@ final class Layered<T> {
   Result<Change<T>> _annotate(Edit<T> edit) {
     final Edit(:layer, :command) = edit;
     final noted = _annotations[layer - 1];
-    final Set<Marker> next;
+    final _Notes next;
     switch (command) {
       case Mark(:final marker):
-        next = {...noted, marker};
+        next = noted.put(marker);
       case Unmark(:final marker) when noted.contains(marker):
-        next = {...noted}..remove(marker);
+        next = noted.remove(marker);
       case Update(:final marker) when noted.contains(marker):
         next = noted;
       default:
@@ -366,38 +361,36 @@ final class Layered<T> {
         upper[layer - 2] = document as Document<Marker>;
       }
       final annotations = [..._annotations];
-      annotations[layer - 1] = Set.unmodifiable(next);
+      annotations[layer - 1] = next;
       return (
-        document: Layered<T>._(
-          grammar,
-          depth,
+        document: _with(
           layer == 1 ? document as Document<T> : _base,
-          List.unmodifiable(upper),
-          _flagged,
-          List.unmodifiable(annotations),
-          version + 1,
-          this,
-          List.unmodifiable([edit]),
-        ),
+          upper,
+        )._after(this, [edit], annotations: annotations),
         layers: _quiet,
-        annotations: List.unmodifiable([
+        annotations: _view([
           for (var at = 1; at <= depth; at++)
             at != layer
                 ? _none
-                : _frozen((
-                    created: [if (command is Mark) command.marker],
-                    removed: [if (command is Unmark) command.marker],
-                    updated: [if (command is Update) command.marker],
+                : (
+                    created: List.unmodifiable([
+                      if (command is Mark) command.marker,
+                    ]),
+                    removed: List.unmodifiable([
+                      if (command is Unmark) command.marker,
+                    ]),
+                    updated: List.unmodifiable([
+                      if (command is Update) command.marker,
+                    ]),
                     regions: const [],
-                  )),
+                  ),
         ]),
       );
     });
   }
 
   /// A delta with nothing in it for every layer.
-  List<Delta> get _quiet =>
-      List.unmodifiable([for (var layer = 1; layer <= depth; layer++) _none]);
+  List<Delta> get _quiet => _view(List.filled(depth, _none));
 
   /// What [query] finds among the marks on the layer below [layer] that
   /// are layer-[layer] ranges, not diagnostics.
@@ -410,7 +403,7 @@ final class Layered<T> {
     }
     final flagged = _flagged[layer - 2];
     final noted = _annotations[layer - 2];
-    return List.unmodifiable([
+    return _view([
       for (final pair in query(_document(layer - 1)))
         if (!flagged.contains(pair.$1) && !noted.contains(pair.$1)) pair,
     ]);
@@ -418,15 +411,17 @@ final class Layered<T> {
 
   /// This document after [edit], and what changed in each layer.
   ///
-  /// At layer 1, `Insert`, `Delete`, and `Replace` edit the items and are
-  /// always accepted; the layers above are then derived again over the
-  /// region the edit affects. Above layer 1, `Mark`, `Unmark`, `Update`,
-  /// and `Delete` go to the grammar's [Grammar.edit], whose [Derivation]
-  /// is checked and applied without deriving the edited layer, and the
-  /// layers above it are derived again. A command that does not fit its
-  /// layer, or a layer outside `1..depth`, is a [Kind.invalid] failure, and
-  /// so is any command for the item type at layer 1 other than `T`, an
-  /// edit the grammar refuses, and a derivation that does not fit.
+  /// At layer 1, `Insert`, `Delete`, and `Replace` edit the items, whatever
+  /// that makes of the markup; the layers above are then derived again over the
+  /// region the edit affects. They fail only out of bounds or where the grammar
+  /// does. A `Move` there costs time in the length of the document, since every
+  /// range is placed again. Above layer 1, `Mark`, `Unmark`, `Update`,
+  /// `Delete`, and `Move` go to the grammar's [Grammar.edit], whose
+  /// [Derivation] is checked and applied without deriving the edited layer, and
+  /// the layers above it are derived again. A command that does not fit its
+  /// layer, or a layer outside `1..depth`, is a [Kind.invalid] failure, and so
+  /// is any command for the item type at layer 1 other than `T`, an edit the
+  /// grammar refuses, and a derivation that does not fit.
   Result<Change<T>> apply(Edit<T> edit) {
     final Edit(:layer, :command) = edit;
     if (layer < 1 || layer > depth) {
@@ -451,17 +446,7 @@ final class Layered<T> {
         'made by Mark',
       );
     }
-    final start = Layered<T>._(
-      grammar,
-      depth,
-      _base,
-      _upper,
-      _flagged,
-      _annotations,
-      version + 1,
-      this,
-      List.unmodifiable([edit]),
-    );
+    final start = _after(this, [edit]);
     switch (start._carry(edit)) {
       case Failure(:final kind, :final message):
         return Failure(kind, 'layered: $message');
@@ -483,7 +468,7 @@ final class Layered<T> {
               created: const [],
               removed: const [],
               updated: const [],
-              regions: regions,
+              regions: List.unmodifiable(regions),
             ),
             ...deltas,
           ]),
@@ -506,20 +491,41 @@ final class Layered<T> {
     return Success(regions);
   }
 
-  /// This document with [base] and [upper] as its layers, and its
-  /// diagnostics, version, and history as they are.
-  Layered<T> _with(Document<T> base, List<Document<Marker>> upper) =>
-      Layered<T>._(
-        grammar,
-        depth,
-        base,
-        List.unmodifiable(upper),
-        _flagged,
-        _annotations,
-        version,
-        previous,
-        changes,
-      );
+  /// This document with [base] and [upper] as its layers, its diagnostics
+  /// [flagged] when given, and its version and history as they are. The
+  /// lists are never changed once a document has them.
+  Layered<T> _with(
+    Document<T> base,
+    List<Document<Marker>> upper, {
+    List<Set<Marker>>? flagged,
+  }) => Layered<T>._(
+    grammar,
+    depth,
+    base,
+    upper,
+    flagged ?? _flagged,
+    _annotations,
+    version,
+    previous,
+    changes,
+  );
+
+  /// This document as the version after [from], made from it by [changes].
+  Layered<T> _after(
+    Layered<T> from,
+    List<Edit<T>> changes, {
+    List<_Notes>? annotations,
+  }) => Layered<T>._(
+    grammar,
+    depth,
+    _base,
+    _upper,
+    _flagged,
+    annotations ?? _annotations,
+    from.version + 1,
+    from,
+    List.unmodifiable(changes),
+  );
 
   /// This document, with every layer up to [from] up to date and [changed]
   /// items of layer [from] changed, after the layers above are derived
@@ -528,7 +534,7 @@ final class Layered<T> {
   Result<Change<T>> _above(int from, Range changed, List<Delta> deltas) {
     var current = this;
     var span = changed;
-    final all = [for (final delta in deltas) _frozen(delta)];
+    final all = [...deltas];
     for (var layer = from + 1; layer <= depth; layer++) {
       switch (current._rederive(layer, span)) {
         case Failure(:final kind, :final message):
@@ -536,12 +542,12 @@ final class Layered<T> {
         case Success(value: (final next, final delta, final items)):
           current = next;
           span = items;
-          all.add(_frozen(delta));
+          all.add(delta);
       }
     }
     return Success((
       document: current,
-      layers: List.unmodifiable(all),
+      layers: _view(all),
       annotations: _quiet,
     ));
   }
@@ -574,17 +580,7 @@ final class Layered<T> {
     }
     final last = current;
     return Success((
-      document: Layered<T>._(
-        grammar,
-        depth,
-        last._base,
-        last._upper,
-        last._flagged,
-        last._annotations,
-        version + 1,
-        this,
-        List.unmodifiable(edits),
-      ),
+      document: last._after(this, edits),
       layers: List.unmodifiable([
         for (var layer = 1; layer <= depth; layer++)
           _settled(_merged(_carried(this, steps, layer)), layer, this, last),
@@ -602,15 +598,26 @@ final class Layered<T> {
   /// one, since a move decides from its own `crossings` first.
   Command<S> _clamped<S>(Command<S> command, int layer) => switch (command) {
     Move(:final span, :final to, :final crossings) => Move<S>(span, to, {
-      for (final marker in _annotations[layer - 1]) marker: Crossing.clamp,
+      for (final marker in _annotations[layer - 1].markers)
+        marker: Crossing.clamp,
       ...crossings,
     }),
     _ => command,
   };
 
-  /// What the grammar does with a token crossing an edge of a move, the
-  /// tokens being the ranges marked on layer 1.
-  Crossing _crossing(ARange range) => grammar.crossing(this, 2, range);
+  /// [document], which is layer [layer]'s, after [command], the grammar
+  /// deciding the ranges of the layer above that cross an edge of a move.
+  Result<Document<S>> _moved<S>(
+    Document<S> document,
+    Command<S> command,
+    int layer,
+  ) => _ask(
+    'the crossing of layer ${layer + 1} ranges',
+    () => document.apply(
+      _clamped(command, layer),
+      crossing: (range) => grammar.crossing(this, layer + 1, range),
+    ),
+  ).flatMap((result) => result);
 
   /// [command] as an edit to layer 1's items of [T], or `null` when it is
   /// not an item edit or holds an item that is not a [T].
@@ -648,35 +655,30 @@ final class Layered<T> {
   /// items it moves, so the ranges over them go along under their markers.
   Result<Change<T>> _text(Edit<T> edit, Command<T> command) {
     final Document<T> base;
-    switch (_base.apply(_clamped(command, 1), crossing: _crossing)) {
+    switch (_moved(_base, command, 1)) {
       case Failure(:final kind, :final message):
         return Failure(kind, 'layered: $message');
       case Success(:final value):
         base = value;
     }
     final List<Document<Marker>> upper;
-    switch (command is Move<T> ? _lifted(command) : Success(_upper)) {
+    // A move to an edge of what it moves changes nothing at any layer.
+    switch (command is Move<T> &&
+            command.to != command.span.start &&
+            command.to != command.span.end
+        ? _lifted(command)
+        : Success(_upper)) {
       case Failure(:final kind, :final message):
         return Failure(kind, 'layered: $message');
       case Success(:final value):
         upper = value;
     }
-    return Layered<T>._(
-      grammar,
-      depth,
-      base,
-      List.unmodifiable(upper),
-      _flagged,
-      _annotations,
-      version + 1,
-      this,
-      List.unmodifiable([edit]),
-    )._above(1, _span(command), [
+    return _with(base, upper)._after(this, [edit])._above(1, _span(command), [
       (
         created: const [],
         removed: const [],
         updated: const [],
-        regions: [_span(command)],
+        regions: List.unmodifiable([_span(command)]),
       ),
     ]);
   }
@@ -692,7 +694,7 @@ final class Layered<T> {
   Result<List<Document<Marker>>> _lifted(Move<T> move) {
     final upper = [..._upper];
     var (start, end, to) = (move.span.start, move.span.end, move.to);
-    final last = _annotations[_built - 1].isEmpty ? _built - 1 : _built;
+    final last = _annotations[_built - 1].length == 0 ? _built - 1 : _built;
     for (var layer = 2; layer <= last; layer++) {
       final ranges = markers(layer);
       final inside = [
@@ -715,10 +717,7 @@ final class Layered<T> {
       }
       final place = ranges.where((pair) => pair.$2.start < to).length;
       final run = positions.extent(first, inside.length);
-      switch (upper[layer - 2].apply(
-        _clamped(Move<Marker>(run, place), layer),
-        crossing: (range) => grammar.crossing(this, layer + 1, range),
-      )) {
+      switch (_moved(upper[layer - 2], Move<Marker>(run, place), layer)) {
         case Failure(:final kind, :final message):
           return Failure(kind, message);
         case Success(:final value):
@@ -761,19 +760,10 @@ final class Layered<T> {
       upper[layer - 3] = placed as Document<Marker>;
     }
     return Success(
-      Layered<T>._(
-        grammar,
-        depth,
+      _with(
         layer == 2 ? placed as Document<T> : _base,
-        List.unmodifiable([
-          ...upper,
-          Document.of(Items.of(ranges), indexed: _base.indexed),
-        ]),
-        List.unmodifiable([..._flagged, Set<Marker>.unmodifiable(flagged)]),
-        _annotations,
-        version,
-        previous,
-        changes,
+        [...upper, Document.of(Items.of(ranges), indexed: _base.indexed)],
+        flagged: [..._flagged, Set.unmodifiable(flagged)],
       ),
     );
   }
@@ -782,23 +772,35 @@ final class Layered<T> {
 /// The index of the first of [items], markers of ranges marked on
 /// [below] in start order, whose range comes at or after [range] in that
 /// order, or after it when [after], by binary search.
+///
+/// Looks from [from], before which nothing does, in steps that double, so
+/// one close by is found in a few.
 int _search(
   Document<Object?> below,
   Document<Marker> items,
   Range range, {
   bool after = false,
+  int from = 0,
 }) {
-  var (low, high) = (0, items.length);
-  while (low < high) {
-    final middle = (low + high) ~/ 2;
-    final order = _order(below.resolve(items.item(middle)!)!, range);
-    if (order < 0 || (after && order == 0)) {
-      low = middle + 1;
-    } else {
-      high = middle;
+  bool before(int index) {
+    final marker = items.item(index)!;
+    final by = persistent.begun(below, marker) - range.start;
+    final order = by != 0 ? by : below.resolve(marker)!.length - range.length;
+    return order < 0 || (after && order == 0);
+  }
+
+  var low = from;
+  var high = items.length;
+  if (from > 0) {
+    for (var step = 1; low + step < high; step *= 2) {
+      if (before(low + step)) {
+        low += step + 1;
+      } else {
+        high = low + step;
+      }
     }
   }
-  return low;
+  return low + bisect(high - low, (index) => before(low + index));
 }
 
 /// The index of each of [markers] among [items], markers of ranges marked
@@ -838,17 +840,39 @@ Map<Marker, int> _indices(
 
 /// How many of [sorted], in ascending order, are at most [value], by
 /// binary search.
-int _count(List<int> sorted, int value) {
-  var (low, high) = (0, sorted.length);
-  while (low < high) {
-    final middle = (low + high) ~/ 2;
-    if (sorted[middle] <= value) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
+int _count(List<int> sorted, int value) =>
+    bisect(sorted.length, (index) => sorted[index] <= value);
+
+/// [list], which nothing else holds, for callers to read and not change. A
+/// view, since copying a list of records checks the type of each.
+List<E> _view<E>(List<E> list) => UnmodifiableListView(list);
+
+/// The markers of a layer's annotations, in the order they were marked.
+/// Persistent: marking or removing one costs the same however many there are.
+final class _Notes {
+  const _Notes([this._places = const Index.empty(), this._next = 0]);
+
+  /// Each marker's place in that order.
+  final Index<int> _places;
+
+  /// The place of the next.
+  final int _next;
+
+  int get length => _places.length;
+
+  bool contains(Marker marker) => _places.contains(marker);
+
+  _Notes put(Marker marker) => _Notes(_places.put(marker, _next), _next + 1);
+
+  _Notes remove(Marker marker) => _Notes(_places.remove(marker), _next);
+
+  List<Marker> get markers {
+    final found = <(Marker, int)>[];
+    _places.visit((marker, place) => found.add((marker, place)));
+    return [
+      for (final (marker, _) in stable(found, (a, b) => a.$2 - b.$2)) marker,
+    ];
   }
-  return low;
 }
 
 /// The smallest range holding both [a] and [b].
@@ -911,12 +935,11 @@ Result<(Document<S>, List<Marker>, List<Marker>)> _place<S>(
   };
 }
 
-/// Whether [document] keeps its invariants: each layer's persistent
-/// documents keep their own, every layer-k item is a range marked on layer
-/// k - 1 and not a diagnostic, the items are in start order, ties by
-/// length, and every
-/// mark on layer k - 1 is either a layer-k item or a diagnostic. A
-/// [Kind.invalid] failure names the first that does not.
+/// Whether [document] keeps its invariants: each layer's persistent documents
+/// keep their own, every layer-k item is a range marked on layer k - 1 and
+/// neither a diagnostic nor an annotation, the items are in start order, ties
+/// by length, and every mark on layer k - 1 is a layer-k item, a diagnostic, or
+/// an annotation. A [Kind.invalid] failure names the first that does not.
 ///
 /// A diagnostic for tests. Hidden from the public `libara` library.
 Result<void> check<T>(Layered<T> document) {
@@ -926,7 +949,7 @@ Result<void> check<T>(Layered<T> document) {
       return failure;
     }
     final marks = document._document(layer);
-    for (final marker in document._annotations[layer - 1]) {
+    for (final marker in document._annotations[layer - 1].markers) {
       if (marks.resolve(marker) == null) {
         return Failure(
           Kind.invalid,
@@ -963,7 +986,7 @@ Result<void> check<T>(Layered<T> document) {
           'layered: layer $layer item $index is not a range of layer $layer',
         );
       }
-      if (previous != null && _order(previous, range) > 0) {
+      if (previous != null && byStart(previous, range) > 0) {
         return Failure(
           Kind.invalid,
           'layered: layer $layer item $index is out of start order',
@@ -981,7 +1004,3 @@ Result<void> check<T>(Layered<T> document) {
   }
   return const Success(null);
 }
-
-/// The order of a layer's items: by start, then by length.
-int _order(Range a, Range b) =>
-    a.start != b.start ? a.start - b.start : a.length - b.length;

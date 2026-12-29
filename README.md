@@ -5,10 +5,9 @@ than as a tree inside it.
 
 A document is a persistent sequence, such as the code points of a text. Its
 markup is a set of ranges over that sequence, each with scalar attributes.
-Ranges may overlap freely and are held by markers that move with every edit,
-so inserting or deleting text never requires adjusting an offset. Every edit
-returns a new version, and the previous one stays valid, which gives undo
-for free.
+Ranges may overlap freely and are held by markers that move with every edit, so
+inserting or deleting text never requires adjusting an offset. Every edit
+returns a new version, and the previous one stays valid, so undo is a step back.
 
 The library implements the Core Range Algebra and Attributed Range Algebra
 papers, and the Range Constructors draft, and adds the persistent, editable
@@ -128,13 +127,13 @@ bob: Oh, hello world
 - **Constructors.** A `Constructor<T>` finds ranges in a sequence. `regex`
   matches a pattern; `union`, `concat`, and `layer` compose constructors,
   so overlapping interpretations can stand side by side.
-- **Documents.** `Document<T>` is a persistent sequence carrying marked
-  ranges. Commands (`Insert`, `Delete`, `Replace`, `Mark`, `Unmark`,
-  `Update`) are applied with `apply`, or several at once with `transact`,
-  and each makes a new version linked through `previous`. Query a version
-  with `resolve`, `at`, `overlapping`, `ranges`, and `markers`, or, with
-  each range's marker, `within` a region and `crossing` a position; `map`
-  carries a position from an earlier version into a later one.
+- **Documents.** `Document<T>` is a persistent sequence carrying marked ranges.
+  Commands (`Insert`, `Delete`, `Replace`, `Mark`, `Unmark`, `Update`, `Move`)
+  are applied with `apply`, or several at once with `transact`, and each makes a
+  new version linked through `previous`. Query a version with `resolve`, `at`,
+  `overlapping`, `ranges`, and `markers`, or, with each range's marker, `within`
+  a region, `crossing` a position, and `having` an attribute; `map` carries a
+  position from an earlier version into a later one.
 - **Gravity.** Each endpoint of a marked range is left or right gravity,
   which decides only what happens when items are inserted exactly at it: a
   right endpoint moves past them, a left one stays before them. The default,
@@ -147,33 +146,32 @@ bob: Oh, hello world
   `JSONFormat` turns a document into a JSON value and back, optionally with
   its history, through an item format for its items; `text` is the item
   format for code points.
-- **Layered documents.** `Layered<T>` holds layers 1 to n over one
-  sequence: layer 1 is the sequence, and each layer above is a sequence of
-  ranges over the items of the layer below, such as tokens over text and
-  elements over tokens. Every layer is a persistent `Document`, so an edit
-  at one layer moves the ranges above it. A caller's `Grammar<T>` says what
-  the layers mean: `derive` gives a layer's ranges and diagnostics over a
-  region of the one below, `affected` names the region an edit touches,
-  and `edit` carries out structural edits. A grammar reads one region
-  through `slice`, `within`, `crossing`, and `span`, so a keystroke costs
-  time that follows nesting depth and the region, not the size of the
-  document. `compact()` releases a layered document's history.
-- **Layered edits.** An `Edit(layer, command)` reuses the document
-  commands. At layer 1, `Insert`, `Delete`, and `Replace` edit the items
-  and are always accepted; the layers above are derived again over the
-  affected region, and what does not parse becomes diagnostics. Above
-  layer 1, `Mark`, `Unmark`, `Update`, and `Delete` go to the grammar,
-  which refuses them or describes the edits one layer down that carry them
-  out, so a structural edit never lexes text. `apply` and `transact` return
-  a `Change`: the new version and, per layer, the ranges created, removed,
-  and updated. A grammar's `valid` says whether a text edit leaves the
-  markup and its diagnostics as they stand, through the library's `kept`,
-  so an editor changing only the words can ask first; `escaped` writes text
-  so the grammar reads it as text. A `Move` at layer 1 carries the ranges
-  wholly inside the moved items, at every layer, under their markers; the
-  grammar's `crossing` decides a range cut by the move. `LayeredFormat`
-  reads and writes a layered document as its layer-1 sequence, so with
-  `text` it travels as its markup.
+- **Layered documents.** `Layered<T>` holds layers 1 to n over one sequence:
+  layer 1 is the sequence, and each layer above is a sequence of ranges over the
+  items of the layer below, such as tokens over text and elements over tokens.
+  Every layer is a persistent `Document`, so an edit at one layer moves the
+  ranges above it. A caller's `Grammar<T>` says what the layers mean: `derive`
+  gives a layer's ranges and diagnostics over a region of the one below,
+  `affected` names the region an edit touches, and `edit` carries out structural
+  edits. A grammar reads one region through `slice`, `within`, `crossing`,
+  `span`, and `diagnostics`, so a keystroke costs time that follows nesting
+  depth and the region, not the size of the document. `compact()` releases a
+  layered document's history.
+- **Layered edits.** An `Edit(layer, command)` reuses the document commands. At
+  layer 1, `Insert`, `Delete`, and `Replace` edit the items, whatever that makes
+  of the markup; the layers above are derived again over the affected region,
+  and what does not parse becomes diagnostics. Above layer 1, `Mark`, `Unmark`,
+  `Update`, `Delete`, and `Move` go to the grammar, which refuses them or
+  describes the edits one layer down that carry them out, so a structural edit
+  never lexes text. `apply` and `transact` return a `Change`: the new version
+  and, per layer, the ranges created, removed, and updated. A grammar's `valid`
+  says whether a text edit leaves the markup and its diagnostics as they stand,
+  through the library's `kept`, so an editor changing only the words can ask
+  first, at the cost of reading the whole document; `escaped` writes text so the
+  grammar reads it as text. A `Move` at layer 1 carries the ranges wholly inside
+  the moved items, at every layer, under their markers; the grammar's `crossing`
+  decides a range cut by the move. `LayeredFormat` reads and writes a layered
+  document as its layer-1 sequence, so with `text` it travels as its markup.
 - **Annotations.** `Edit.annotation(layer, command)` marks, updates, or
   unmarks a range of the caller's own over a layer's items: a comment or a
   highlight over the text, or a note over tokens or elements. It may start
@@ -228,10 +226,9 @@ unwrapping, renaming, and deleting elements; `dart run example/xml/main.dart`
 shows it at work. It reads tokens with `package:petitparser`, a development
 dependency only. It is an example, not part of the library.
 
-`example/music/` treats a melody as a sequence of notes, not characters:
-bars from the meter and phrases from the rests are two hierarchies that
-overlap, queried together with selectors; `dart run
-example/music/main.dart` runs it.
+`example/music/` treats a melody as a sequence of notes: bars from the meter and
+phrases from the rests are two hierarchies that overlap, queried together with
+selectors; `dart run example/music/main.dart` runs it.
 
 ## Documentation
 
@@ -291,9 +288,10 @@ algorithms](doc/algorithms.md), and [the music example](doc/example.md).
   there. A text edit at layer 1, which derives the layers above again,
   repairs it.
 - **Ties come in the tree's order.** Queries return ranges in start order,
-  and ranges that share a start come in an order the shape of the internal
-  trees decides. The same ranges may tie differently in another version, so
-  a caller orders ties itself where it needs an order.
+  the shorter first where they share one. Ranges with one start and length
+  come in the same order from every query of a version, but it says nothing
+  of when they were marked, so a caller orders ties itself where it needs an
+  order.
 - **Grammars must be pure.** A layered document reads its grammar's
   `depth` once, but calls its other methods again whenever a version is
   edited, however old. A grammar whose answers depend on anything but its
@@ -313,7 +311,6 @@ algorithms](doc/algorithms.md), and [the music example](doc/example.md).
 - **Regular expressions run synchronously.** A backtracking pattern over
   untrusted text can take a long time, and nothing can interrupt it on the
   same isolate.
-
 
 ## License
 

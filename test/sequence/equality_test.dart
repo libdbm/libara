@@ -6,8 +6,8 @@ import 'package:test/test.dart';
 
 import '../support.dart';
 
-/// A document holding [points], built through edits so its content tree has more
-/// than one node.
+/// A document holding [points], built through edits so its content tree has
+/// more than one node.
 Document<int> edited(List<int> points) {
   var document = Document<int>.empty();
   for (final (index, point) in points.indexed) {

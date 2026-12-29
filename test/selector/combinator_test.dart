@@ -54,7 +54,7 @@ void main() {
   });
 
   test('descendant is containment and child is the innermost container', () {
-    // The spec's crossing example: x contains r but not p, r's parent.
+    // Crossing ranges: x contains r but not p, r's parent.
     final scope = [
       (0, named('x', 0, 10)),
       (1, named('p', 2, 10)),

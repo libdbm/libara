@@ -120,7 +120,8 @@ holds: the relations are jointly exhaustive and pairwise disjoint.
 ### Allen as compositions of range operations
 
 Each relation is a composition of CRA's predicates, with `Resize` to tell
-"before" from "meets". In libara's terms, with `end` exclusive:
+"before" from "meets". In libara's terms, with `end` exclusive and `a.resize(1)`
+standing for the range in its `Result`:
 
 | Allen | Range algebra |
 |---|---|
@@ -313,8 +314,8 @@ The papers name their own future work:
 | `Diff`, `Union`, `Intersect` | order not preserved | order of the receiver preserved | determinism |
 | `Child` | returns a range | returns every child | as the paper's prose describes |
 | `Parent` ties | start closest to R's | greatest start, then smallest length, then first in the sequence | a total rule |
-| Attribute values | any sequence | scalar: `Str`, `Num`, `Bool`, `Nil` | a deliberate restriction for now |
-| Expression language | defined | not implemented | deferred until queries beyond the Dart API are needed |
+| Attribute values | any sequence | scalar: `Str`, `Num`, `Bool`, `Nil` | so a value compares, hashes and is saved without reading into it |
+| Expression language | defined | not implemented | the Dart API and selectors serve instead |
 
 ### Where it goes beyond
 

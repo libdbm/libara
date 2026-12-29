@@ -2,8 +2,7 @@ import '../sequence/sequence.dart';
 
 /// The value of an attribute on an attributed range.
 ///
-/// Values are scalar: text, integers, booleans, and [Nil]. Sequence and
-/// range values are deliberately excluded from this version.
+/// Values are scalar: text, integers, booleans, and [Nil].
 sealed class Value {
   const Value();
 

@@ -12,6 +12,50 @@ import '../../example/xml/xml.dart';
 import '../support.dart';
 
 void main() {
+  test('typing at the end of an element derives that element alone', () {
+    final grammar = Counted();
+    final source = '<a>${'<p>word</p>' * 50}</a>';
+    final at = source.indexOf('</p>', source.length ~/ 2);
+    var document = Layered.of(Text.of(source), grammar).unwrap();
+    for (final change in [Insert(at, Text.of('x')), Delete<int>(span(at, 1))]) {
+      document = document.apply(Edit(1, change)).unwrap().document;
+      expect(grammar.regions[3], 3);
+      expect(document.layer(3).length, 51);
+    }
+  });
+
+  test('random edits of small markup read as deriving afresh does', () {
+    final random = Random(11);
+    const pieces = ['a', '&', '<b>', '</b>', '<c/>', '<!--', '-->', '<', '>'];
+    String some(int count) =>
+        [for (var i = 0; i < count; i++) pieces[random.nextInt(9)]].join();
+    for (var round = 0; round < 1500; round++) {
+      var document = Layered.of(Text.of(some(8)), const XML()).unwrap();
+      for (var step = 0; step < 4; step++) {
+        final length = document.items.length;
+        final start = random.nextInt(length + 1);
+        final count = random.nextInt(min(4, length - start) + 1);
+        final before = String.fromCharCodes(document.items.items);
+        final change = Replace(
+          span(start, count),
+          Text.of(some(random.nextInt(3))),
+        );
+        final next = document.apply(Edit(1, change));
+        if (next case Success(:final value)) {
+          document = value.document;
+          final fresh = Layered.of(document.items, const XML()).unwrap();
+          for (final layer in [2, 3]) {
+            expect(
+              '${document.layer(layer)} ${document.diagnostics(layer)}',
+              '${fresh.layer(layer)} ${fresh.diagnostics(layer)}',
+              reason: '$before, $change',
+            );
+          }
+        }
+      }
+    }
+  });
+
   /// A layered XML document over [source].
   Layered<int> xml(String source) =>
       Layered.of(Text.of(source), const XML()).unwrap();
@@ -737,6 +781,9 @@ final class Counted implements Grammar<int> {
   /// For each layer, how many times it has been derived.
   final Map<int, int> derived = {};
 
+  /// For each layer, the length of the region it was last derived over.
+  final Map<int, int> regions = {};
+
   static const _xml = XML();
 
   @override
@@ -749,8 +796,11 @@ final class Counted implements Grammar<int> {
   }
 
   @override
-  Range affected(Layered<int> document, int layer, Range changed) =>
-      _xml.affected(document, layer, changed);
+  Range affected(Layered<int> document, int layer, Range changed) {
+    final region = _xml.affected(document, layer, changed);
+    regions[layer] = region.length;
+    return region;
+  }
 
   @override
   Result<Derivation<int>> edit(Layered<int> document, Edit<int> change) =>

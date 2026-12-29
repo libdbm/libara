@@ -216,8 +216,6 @@ void matches(
   }
 }
 
-/// `at(x)` matches the model's ranges with `start <= x < end`, for every
-/// position from before the start to past the end.
 /// [document] survives a save, a trip through a JSON string, and a load:
 /// the same items and ranges, and each saved marker's range and gravities
 /// on its loaded counterpart.
@@ -291,6 +289,8 @@ void regions(Document<int> document, Model model, String reason) {
   }
 }
 
+/// `at(x)` matches the model's ranges with `start <= x < end`, for every
+/// position from before the start to past the end.
 void contains(Document<int> document, Model model, String reason) {
   for (var position = -1; position <= model.items.length + 1; position++) {
     final found = document.at(position).items.cast<ARange>().toList();

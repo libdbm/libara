@@ -48,7 +48,7 @@ final class _Script<T> {
   /// The changed runs found so far, in order, adjacent runs merged.
   final List<_Run> runs = [];
 
-  /// Adds the runs that turn `before[start..end]` into `new[first..last]`.
+  /// Adds the runs that turn `before[start..end]` into `after[first..last]`.
   void walk(int start, int end, int first, int last) {
     var (low, high, lower, upper) = (start, end, first, last);
     while (low < high && lower < upper && before[low] == after[lower]) {

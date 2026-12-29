@@ -1,6 +1,18 @@
 import 'command.dart';
 import 'priority.dart' as priorities;
 import 'treap.dart';
+import 'treap.dart' as treap show visit;
+
+/// Whether each of [markers] was made after the one before it, so that
+/// they are distinct and in the order an [Index] keeps them.
+bool ascending(List<Marker> markers) {
+  for (var at = 1; at < markers.length; at++) {
+    if (markers[at - 1].sequence >= markers[at].sequence) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /// A persistent map from [Marker] to [V]: a treap keyed by each marker's
 /// sequence number.
@@ -13,23 +25,20 @@ final class Index<V> {
   /// An index with no markers.
   const Index.empty() : this._(null);
 
-  /// An index of [pairs], each marker distinct, built in one pass after
-  /// sorting them by marker.
-  factory Index.of(Iterable<(Marker, V)> pairs) {
-    final sorted = [...pairs];
+  /// An index of [markers], each distinct, each with its place in [values],
+  /// built in one pass after sorting them by marker.
+  factory Index.of(List<Marker> markers, List<V> values) {
     // Markers made together come in the order they were made, so most
-    // lists need no sorting, which costs more than a look to see.
-    for (var at = 1; at < sorted.length; at++) {
-      if (sorted[at - 1].$1.sequence > sorted[at].$1.sequence) {
-        sorted.sort((one, other) => one.$1.sequence - other.$1.sequence);
-        break;
-      }
-    }
-    final ranks = [for (final _ in sorted) priorities.priority()];
+    // lists need no sorting.
+    final order = ascending(markers)
+        ? null
+        : (List.generate(markers.length, (index) => index)
+            ..sort((a, b) => markers[a].sequence - markers[b].sequence));
+    final ranks = [for (final _ in markers) priorities.priority()];
     return Index._(
       assembled(ranks, (index, _, left, right) {
-        final (marker, value) = sorted[index];
-        return _Node(marker, value, ranks[index], left, right);
+        final at = order == null ? index : order[index];
+        return _Node(markers[at], values[at], ranks[index], left, right);
       }),
     );
   }
@@ -43,8 +52,9 @@ final class Index<V> {
   V? get(Marker marker) {
     var node = _root;
     while (node != null) {
-      final order = marker.sequence - node.marker.sequence;
+      final order = marker.sequence - node.sequence;
       if (order == 0) {
+        // Another isolate's marker can have the same number.
         return identical(node.marker, marker) ? node.value : null;
       }
       node = order < 0 ? node.left : node.right;
@@ -52,43 +62,58 @@ final class Index<V> {
     return null;
   }
 
+  /// Whether [marker] is present.
+  bool contains(Marker marker) => get(marker) != null;
+
+  /// Whether a marker with the number of [marker] is present: that one, or
+  /// another isolate's, which this index could not tell apart by order.
+  bool taken(Marker marker) =>
+      sought(_root, (node) => marker.sequence - node.sequence) != null;
+
   /// A copy with [marker] mapped to [value], replacing any earlier value.
   Index<V> put(Marker marker, V value) {
-    final (before, rest) = _below(_root, marker.sequence);
-    final (_, after) = _below(rest, marker.sequence + 1);
-    final node = _Node(marker, value, priorities.priority(), null, null);
-    return Index._(join(join(before, node), after));
+    int order(_Node<V> node) => marker.sequence - node.sequence;
+    return Index._(
+      sought(_root, order) == null
+          ? placed(
+              _root,
+              _Node(marker, value, priorities.priority(), null, null),
+              order,
+            )
+          : replaced(
+              _root,
+              order,
+              (node) =>
+                  _Node(marker, value, node.priority, node.left, node.right),
+            ),
+    );
   }
 
-  /// The markers, in sequence order, read in time proportional to their
-  /// number.
-  Iterable<Marker> get markers sync* {
-    final stack = <_Node<V>>[];
-    var node = _root;
-    while (node != null || stack.isNotEmpty) {
-      while (node != null) {
-        stack.add(node);
-        node = node.left;
-      }
-      final next = stack.removeLast();
-      yield next.marker;
-      node = next.right;
-    }
-  }
-
-  /// A copy without [marker]. Unchanged in content when it is absent.
+  /// A copy without [marker]: this index when it is absent.
   Index<V> remove(Marker marker) {
-    final (before, rest) = _below(_root, marker.sequence);
-    final (_, after) = _below(rest, marker.sequence + 1);
-    return Index._(join(before, after));
+    int order(_Node<V> node) => marker.sequence - node.sequence;
+    return !contains(marker)
+        ? this
+        : Index._(
+            replaced(_root, order, (node) => join(node.left, node.right)),
+          );
   }
+
+  /// [each] called with every marker and its value, in sequence order,
+  /// making nothing for each.
+  void visit(void Function(Marker marker, V value) each) =>
+      treap.visit(_root, (node) => each(node.marker, node.value));
 }
 
 final class _Node<V> extends Node<_Node<V>> {
   _Node(this.marker, this.value, this.priority, this.left, this.right)
-    : size = 1 + (left?.size ?? 0) + (right?.size ?? 0);
+    : sequence = marker.sequence,
+      size = 1 + (left?.size ?? 0) + (right?.size ?? 0);
 
   final Marker marker;
+
+  /// The marker's, kept here so that a descent reads one object a level.
+  final int sequence;
   final V value;
   @override
   final int priority;
@@ -99,13 +124,6 @@ final class _Node<V> extends Node<_Node<V>> {
   final int size;
 
   @override
-  (_Node<V>?, _Node<V>?) open() => (left, right);
-
-  @override
   _Node<V> make(_Node<V>? left, _Node<V>? right) =>
       _Node(marker, value, priority, left, right);
 }
-
-/// Splits [node] into markers with a sequence below [key] and the rest.
-(_Node<V>?, _Node<V>?) _below<V>(_Node<V>? node, int key) =>
-    split(node, (root) => root.marker.sequence < key);

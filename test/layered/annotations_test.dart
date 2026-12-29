@@ -75,6 +75,27 @@ final cases = <Case>[
 ];
 
 void main() {
+  test('annotations alike come in the order they were marked', () {
+    final markers = [for (var index = 0; index < 3; index++) Marker()];
+    Edit<int> mark(int index) =>
+        Edit.annotation(1, Mark<Object?>.of(markers[index], tagged(3, 2)));
+    List<int> order(Layered<int> document) => [
+      for (final (marker, _) in document.annotations(1))
+        markers.indexOf(marker),
+    ];
+    var document = Layered.of(Text.of('[abcdef]'), Brackets()).unwrap();
+    document = document.transact([mark(2), mark(0), mark(1)]).unwrap().document;
+    expect(order(document), [2, 0, 1]);
+    document = document.compact();
+    for (final edit in [
+      Edit<int>.annotation(1, Unmark<Object?>(markers[0])),
+      mark(0),
+    ]) {
+      document = document.apply(edit).unwrap().document;
+    }
+    expect(order(document), [2, 1, 0]);
+  });
+
   for (final example in cases) {
     group(example.name, () {
       /// The document of [example], its grammar wrapped in [spy] if given.

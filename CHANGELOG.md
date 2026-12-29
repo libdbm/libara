@@ -1,3 +1,63 @@
+## 0.4.0
+
+- Faster. Against 0.2.4, compiled ahead of time, on a document of 105,000
+  code points and 10,000 ranges: an edit takes about an eighth of the time,
+  marking a range the same, walking the items under a third, `overlapping` and
+  `within` a tenth, `markers` and `compact` an eighth, JSON a fifth, and a
+  concurrent `Replica.receive` a twentieth. A keystroke in a layered document
+  takes a third of the library time.
+- `Layered.transact` lists a range that a derivation removes and places again
+  under its marker in both `created` and `removed`, as `Layered.apply` does.
+  It was only in `removed`, though the range was still there.
+- A derivation that removes or updates an annotation fails and says so. An
+  update used to be carried out, changing a range the caller owns.
+- Editing no longer leaves a document's items in many small chunks, which
+  made it larger and slower to read, and `Document.compact` puts right one
+  that has them.
+- `Document.resolveAll` takes memory by the markers it is given, rather than
+  by how far apart they were made.
+- Marking many annotations takes time in their number, rather than its
+  square, and so does `AnnotationsFormat.restore`. `snapped` takes time in
+  the length of a line and its ranges, rather than their product.
+- `:nth-child(an+b)` with an `a` out of range is a syntax failure. It was
+  read as `n`, which matches everything.
+- Ranges with one start and length come from `at`, `overlapping`, `within`,
+  `crossing` and `having` in the order `markers` gives them. It could be any
+  order.
+- Marking a marker from another isolate that has the number of one already in
+  the document is a failure. It used to break the document.
+- The XML example reads a document in time linear in its length. It searched
+  the rest of the document for `&` at every run of text. Typing at either
+  end of an element derives that element again, where it derived everything in
+  the one around it, so `Delta.regions` is narrower there.
+- `Layered.diagnostics` takes a region, to read only the diagnostics there.
+- An annotation over a layer above 1 keeps the ranges it covers when an edit
+  below puts them in another order, as deleting the start tag of an element
+  does to it and those in it. It lost the ones that moved.
+- An edit that removes a range beside one that goes on around it derives the
+  layer above again there. That layer could keep a range that was no longer so.
+- A layer-1 `Move` to an edge of the items it moves changes nothing at any
+  layer. It could put a zero-length range in the wrong place, or be refused.
+- An exception from `Grammar.crossing` makes the edit fail, as one from any
+  other call into a grammar does. It used to escape.
+- `Coordinates.snap` fails for a range of a type that extends `ARange`, where it
+  threw.
+- `Replica.receive` fails for a concurrent insertion at a negative position. It
+  used to throw, or, for an insertion of nothing, to accept what other replicas
+  refuse.
+- `Replica.receive` refuses a stamp whose count is past `0xFFFFFFFF`, and a
+  replica that has seen the greatest count goes on to the next millisecond. A
+  peer's stamp could leave a replica making operations that no other takes, or,
+  compiled to JavaScript, writing over its own.
+- `OperationFormat.encode` fails for a marker without a key, where it threw.
+- An infinite number is not read as an attribute when compiled to JavaScript.
+- `Document.within` finds the ranges in a region that ends at the greatest
+  integer. It found none.
+- A structural edit that a grammar carries out as a `Move`, with
+  `Crossing.follow`, leaves the ranges of its layer in order. One whose end the
+  move carried past a longer range's could stand before it.
+- A `Move` that moves nothing is logged apart from the map it was given.
+
 ## 0.2.4
 
 - Avoid an AOT bug

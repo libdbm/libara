@@ -126,6 +126,48 @@ void main() {
     });
   });
 
+  group('chunks after editing', () {
+    /// 64,000 items after 20,000 random one-item deletions, each followed
+    /// by an insertion where [refilled].
+    Content<int> worn({required bool refilled}) {
+      final random = Random(1);
+      var content = Content.of(List.generate(64000, (index) => index));
+      for (var round = 0; round < 20000; round++) {
+        content = content
+            .deleteAll(span(random.nextInt(content.length), 1))
+            .unwrap();
+        if (refilled) {
+          content = content.insertAll(random.nextInt(content.length), [
+            round,
+          ]).unwrap();
+        }
+      }
+      return content;
+    }
+
+    test('stay a fair size on average', () {
+      for (final refilled in [false, true]) {
+        final content = worn(refilled: refilled);
+        expect(content.check(), const Success<void>(null));
+        expect(content.length / content.nodes, greaterThan(24));
+      }
+    });
+
+    test('are made full by compact where they are small', () {
+      // Every other item taken out by its own edit, last first.
+      var content = Content.of(List.generate(6400, (index) => index));
+      for (var at = 6399; at > 0; at--) {
+        if (at % 5 != 0) {
+          content = content.deleteAll(span(at, 1)).unwrap();
+        }
+      }
+      final compact = content.compact();
+      expect(compact.items, content.items);
+      expect(compact.length / compact.nodes, greaterThan(24));
+      expect(compact.check(), const Success<void>(null));
+    });
+  });
+
   test('agrees with Items over 200 seeded random scripts', () {
     final random = Random(42);
     for (var script = 0; script < 200; script++) {

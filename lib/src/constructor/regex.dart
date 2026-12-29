@@ -9,8 +9,9 @@ import 'constructor.dart';
 /// The input is any sequence of Unicode code points, such as `Text` or a
 /// `Document<int>`, and every offset is a code point. Dart gives positions
 /// only for a whole match, so context that must not be part of the range is
-/// written with lookbehind and lookahead. Matches of one pattern never
-/// overlap; overlap between patterns comes from [union].
+/// written with lookbehind and lookahead. Matches of one pattern do not
+/// overlap, but where one is widened as below; overlap between patterns comes
+/// from [union].
 ///
 /// A pattern without `unicode: true` can match half of a character outside
 /// the Basic Multilingual Plane. Such a match is widened to cover the whole
@@ -36,14 +37,25 @@ Result<Ranges> _match(
   Sequence<int> input,
   Map<String, Value> attributes,
 ) {
-  final points = input.items.toList();
-  for (final (position, point) in points.indexed) {
+  final points = input.items.toList(growable: false);
+  for (var position = 0; position < points.length; position++) {
+    final point = points[position];
     if (point < 0 || point > 0x10FFFF) {
       return Failure(
         Kind.invalid,
         'regex: $point at position $position is not a code point',
       );
     }
+  }
+  final text = String.fromCharCodes(points);
+  if (text.length == points.length) {
+    // No surrogate pairs, so an offset in the text is a code point's.
+    return Success(
+      Ranges.of([
+        for (final match in pattern.allMatches(text))
+          sharing(match.start, match.end - match.start, attributes),
+      ]),
+    );
   }
   // For each UTF-16 offset, the code point it starts in, and the code point
   // boundary at or after it. They differ only inside a surrogate pair.
@@ -62,13 +74,14 @@ Result<Ranges> _match(
 
   return Success(
     Ranges.of([
-      for (final match in pattern.allMatches(String.fromCharCodes(points)))
+      for (final match in pattern.allMatches(text))
         // An empty match between the two halves of a pair has no code point
         // boundary to sit on.
         if (match.start != match.end ||
             floor[match.start] == ceiling[match.start])
-          ARange.from(
-            extent(floor[match.start], ceiling[match.end] - floor[match.start]),
+          sharing(
+            floor[match.start],
+            ceiling[match.end] - floor[match.start],
             attributes,
           ),
     ]),

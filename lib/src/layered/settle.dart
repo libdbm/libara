@@ -147,7 +147,7 @@ extension _Settling<T> on Layered<T> {
         'grammar: $edit: $below does not edit the items of layer 1',
       );
     }
-    return switch (_base.apply(_clamped(typed, 1), crossing: _crossing)) {
+    return switch (_moved(_base, typed, 1)) {
       Failure(:final kind, :final message) => Failure(
         kind,
         'grammar: $edit: $message',
@@ -224,15 +224,22 @@ extension _Settling<T> on Layered<T> {
         ]),
         regions: const <Range>[],
       ),
-      _touched(placement),
+      _touched(
+        indices: placement.indices,
+        places: placement.places,
+        finals: placement.finals,
+        revised: placement.revised,
+        areas: placement.areas,
+      ),
     ));
   }
 
   /// Nothing, or a [Kind.invalid] failure when [derivation] removes or
-  /// updates a marker that is not a range of [layer], updates one it
+  /// updates a marker that is not a range of [layer], as a diagnostic or an
+  /// annotation over the layer below is not, updates one it
   /// removes, or creates one already in use or outside the layer below. A
   /// marker it removes is not in use, so it may place that range again,
-  /// which is how a range keeps its marker across an edit that respells
+  /// which is how a range keeps its marker across an edit that rewrites
   /// its edges.
   Result<void> _checked(int layer, Derivation<T> derivation) {
     final (below: _, :created, :removed, :updated) = derivation;
@@ -240,6 +247,12 @@ extension _Settling<T> on Layered<T> {
     final flagged = _flagged[layer - 2];
     bool present(Marker marker) =>
         lower.resolve(marker) != null && !flagged.contains(marker);
+    final noted = _annotations[layer - 2];
+    for (final marker in removed.followedBy(updated.keys)) {
+      if (noted.contains(marker)) {
+        return Failure(Kind.invalid, 'changes $marker, which is an annotation');
+      }
+    }
     final gone = removed.toSet();
     for (final marker in removed) {
       if (!present(marker)) {
@@ -306,7 +319,7 @@ extension _Settling<T> on Layered<T> {
     }
     final List<Command<Marker>> orders;
     final List<Range> areas;
-    switch (_arrange(marked, kept, cuts)) {
+    switch (_arrange(marked, kept, cuts, _annotations[layer - 1])) {
       case Failure(:final kind, :final message):
         return Failure(kind, message);
       case Success(value: (final ordered, final disturbed)):
@@ -355,7 +368,7 @@ extension _Settling<T> on Layered<T> {
     ..sort((a, b) {
       final by = places[a] != places[b]
           ? places[a] - places[b]
-          : _order(ranges[a], ranges[b]);
+          : byStart(ranges[a], ranges[b]);
       return by != 0 ? by : a - b;
     });
   final finals = List<int>.filled(created.length, 0);
@@ -367,12 +380,18 @@ extension _Settling<T> on Layered<T> {
   return (places: places, finals: finals, inserts: inserts);
 }
 
-/// The span of a layer's items that [placement] changed: the new and
-/// updated items, where removed ones were, which is before the first kept
-/// item after them, and the areas reordering disturbs. Each point is found
-/// by binary search, so the cost is O(k log k) in the items named.
-Range _touched(_Placement placement) {
-  final (:indices, placed: _, :areas, :places, :finals, :revised) = placement;
+/// The span of a layer's items that an edit changed: the new and updated
+/// items, where removed ones were, which is before the first kept item after
+/// them, and the [areas] reordering disturbs, the names being those of
+/// [_Placement]. Each point is found by binary search, so the cost is
+/// O(k log k) in the items named.
+Range _touched({
+  required List<int> indices,
+  required List<int> places,
+  required List<int> finals,
+  List<int> revised = const [],
+  List<Range> areas = const [],
+}) {
   // An item at [index] once the removed ones go stands after the new
   // ones placed at or before it.
   final sorted = [...places]..sort();
@@ -418,11 +437,13 @@ Result<Document<S>> _staged<S>(
 /// back in start order after deletions within [cuts] collapsed some of
 /// their starts, each replacing a run with the same items in order; and
 /// for each, the span of [items] it changes together with the ranges
-/// marked on [items] that it disturbs.
+/// marked on [items] that it disturbs. Of those, the annotations, [noted],
+/// are marked again over the items they covered, since nothing derives them.
 Result<(List<Command<Marker>>, List<Range>)> _arrange(
   Document<Object?> below,
   Document<Marker> items,
   List<(Document<Object?>, Range)> cuts,
+  _Notes noted,
 ) {
   final List<(int, int)> runs;
   switch (_collapsed(below, items, cuts)) {
@@ -433,13 +454,14 @@ Result<(List<Command<Marker>>, List<Range>)> _arrange(
   }
   final orders = <Command<Marker>>[];
   final areas = <Range>[];
+  final kept = <Marker, ARange>{};
   for (final (low, high) in runs) {
     final run = [
       for (var index = low; index < high; index++) items.item(index)!,
     ];
     final ranks = List.generate(run.length, (index) => index)
       ..sort((a, b) {
-        final by = _order(below.resolve(run[a])!, below.resolve(run[b])!);
+        final by = byStart(below.resolve(run[a])!, below.resolve(run[b])!);
         return by != 0 ? by : a - b;
       });
     if (ranks.indexed.every((pair) => pair.$1 == pair.$2)) {
@@ -448,8 +470,50 @@ Result<(List<Command<Marker>>, List<Range>)> _arrange(
     final span = positions.extent(low, high - low);
     orders.add(Replace(span, Items.of([for (final rank in ranks) run[rank]])));
     areas.add(_disturbed(items, span));
+    if (noted.length > 0) {
+      for (final (marker, range) in _touching(items, span)) {
+        if (noted.contains(marker)) {
+          kept[marker] = _covering(kept[marker] ?? range, span, ranks);
+        }
+      }
+    }
+  }
+  for (final MapEntry(key: marker, value: range) in kept.entries) {
+    final (:start, :end) = items.gravity(marker)!;
+    orders
+      ..add(Unmark(marker))
+      ..add(Mark.of(marker, range, start: start, end: end));
   }
   return Success((orders, areas));
+}
+
+/// The ranges marked on [items] with an end in [run] or at its edges, which
+/// putting other items there may move, with their markers.
+Iterable<(Marker, ARange)> _touching(Document<Marker> items, Range run) {
+  final low = max(run.start - 1, 0);
+  final high = min(run.end + 1, items.length);
+  return [
+    ...items.within(positions.extent(low, high - low)),
+    ...items.crossing(low),
+    ...items.crossing(high),
+  ].where((pair) => pair.$2.start >= run.start || pair.$2.end <= run.end);
+}
+
+/// [range] once the items of [run] are put in the order [ranks] gives, each
+/// the place in the run an item had: over every item it covered, and so over
+/// any other that now stands among them.
+ARange _covering(ARange range, Range run, List<int> ranks) {
+  final places = [
+    for (final (place, rank) in ranks.indexed)
+      if (range.start <= run.start + rank && run.start + rank < range.end)
+        run.start + place,
+  ];
+  if (places.isEmpty) {
+    return range;
+  }
+  final start = range.start < run.start ? range.start : places.first;
+  final end = range.end > run.end ? range.end : places.last + 1;
+  return ARange.from(positions.extent(start, end - start), range.attributes);
 }
 
 /// The runs of [items], markers of ranges marked on [below] in start
@@ -469,6 +533,13 @@ Result<List<(int, int)>> _collapsed(
         return Failure(kind, message);
       case Success(:final value):
         spans.add(value);
+        // A move can carry an end into the cut from before it, past the ends
+        // of longer ranges with the same start.
+        for (final (_, range) in below.crossing(value.start)) {
+          if (range.end <= value.end) {
+            spans.add(positions.extent(range.start, 0));
+          }
+        }
     }
   }
   spans.sort((a, b) => a.start - b.start);
@@ -477,7 +548,7 @@ Result<List<(int, int)>> _collapsed(
     // The search orders by start before length, so it finds the run
     // whatever the order within it.
     final low = _search(below, items, positions.extent(start, 0));
-    final high = _search(below, items, positions.extent(end + 1, 0));
+    final high = _search(below, items, positions.extent(end + 1, 0), from: low);
     if (low == high) {
       continue;
     }

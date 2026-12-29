@@ -88,8 +88,8 @@ void main() {
       for (final (at, marker) in markers.indexed) {
         put = put.put(marker, at);
       }
-      final built = Index<int>.of([
-        for (final (at, marker) in markers.indexed) (marker, at),
+      final built = Index<int>.of(markers, [
+        for (var at = 0; at < markers.length; at++) at,
       ]);
       expect(built.length, put.length);
       for (final marker in markers) {

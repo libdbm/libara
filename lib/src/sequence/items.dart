@@ -2,12 +2,12 @@ import 'sequence.dart';
 
 /// The reference [Sequence] implementation, backed by an unmodifiable list.
 ///
-/// With n items here and u in the other sequence: [length] and [item] are
-/// O(1); [slice] of k items is O(k); [insert], [delete], and [contains] are
-/// O(n); [concat] is O(n + u); [union] is expected O(n + u), as it hashes
-/// items; [diff] and [intersect] are expected O(n + u), as they hash the
-/// other sequence's items. The persistent module provides the efficient implementation
-/// for editing.
+/// With n items here and u in the other sequence: [length] and [item] are O(1);
+/// [slice] of k items is O(k); [insert], [delete], and [contains] are O(n);
+/// [concat] is O(n + u); [union] is expected O(n + u), as it hashes items;
+/// [diff] and [intersect] are expected O(n + u), as they hash the other
+/// sequence's items. The persistent module provides the efficient
+/// implementation for editing.
 final class Items<T> with SequenceBase<T> {
   Items._(this._list);
 

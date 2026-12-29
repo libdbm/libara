@@ -36,7 +36,7 @@ void agrees(Coordinates coordinates, List<int> points, String reason) {
 }
 
 void main() {
-  test('a😀b\\r\\nc converts as the spec says', () {
+  test('a😀b\\r\\nc converts to units and places', () {
     final coordinates = Coordinates.of(Text.of('a😀b\r\nc'));
     expect(coordinates.length, 6);
     expect(coordinates.units, const Unit(7));

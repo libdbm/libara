@@ -41,7 +41,7 @@ void main() {
       time(':first-child', 64000),
     );
     print('hierarchy, 8,000: ${ms(small)}, 64,000: ${ms(large)}');
-    // n log n is about 10 times; a scan for each parent was about 64.
+    // n log n is about 10 times; a scan for each parent is about 64.
     expect(large, lessThan(16 * max(200, small)));
   });
 
@@ -49,7 +49,7 @@ void main() {
     time('* * > *', 8000);
     final (small, large) = (time('* * > *', 8000), time('* * > *', 64000));
     print('three terms, 8,000: ${ms(small)}, 64,000: ${ms(large)}');
-    // n log n is about 10 times; scanning ancestors for each range was
+    // n log n is about 10 times; scanning ancestors for each range is
     // quadratic.
     expect(large, lessThan(16 * max(200, small)));
   });
@@ -59,7 +59,7 @@ void main() {
       time(source, 8000);
       final (small, large) = (time(source, 8000), time(source, 64000));
       print('$source, 8,000: ${ms(small)}, 64,000: ${ms(large)}');
-      // n log n is about 10 times; testing every pair was quadratic.
+      // n log n is about 10 times; testing every pair is quadratic.
       expect(large, lessThan(16 * max(200, small)));
     }
   });

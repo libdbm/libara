@@ -9,6 +9,6 @@ pubspec.lock
 # Development material that does not belong in the package.
 .github/
 
-# Planning files for this work, kept out of the package and the repository.
+# Local files, not in the repository.
 SPEC.md
 tasks/

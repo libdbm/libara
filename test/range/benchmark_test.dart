@@ -38,8 +38,8 @@ void main() {
     time(8000);
     final (small, large) = (time(8000), time(64000));
     print('children of every range, 8,000: ${ms(small)}, 64,000: ${ms(large)}');
-    // n log n is about 10 times; a parent scan for each descendant was
-    // quadratic per call.
+    // n log n is about 10 times; a parent scan for each descendant is quadratic
+    // per call.
     expect(large, lessThan(16 * max(200, small)));
   });
 }

@@ -200,31 +200,6 @@ void main() {
     expect(longest, lessThanOrEqualTo(2));
   });
 
-  test('relabel spaces labels evenly and keeps every endpoint', () {
-    // One gap filled 4,000 times grows labels a digit every 16 ranges.
-    var tree = const Endpoints<Object>.empty();
-    (tree, _, _) = tree.add(Object(), 1000, 1001).unwrap();
-    for (var index = 0; index < 4000; index++) {
-      (tree, _, _) = tree.add(Object(), 500, 501).unwrap();
-    }
-    final labels = tree.spacing();
-    final relabelled = tree.relabel(labels, const {});
-    final before = tree.entries.toList();
-    final after = relabelled.entries.toList();
-    expect(after.length, before.length);
-    for (var index = 0; index < before.length; index++) {
-      expect(after[index].position, before[index].position);
-      expect(identical(after[index].owner, before[index].owner), isTrue);
-      expect(after[index].label, labels[before[index].label]);
-      expect(after[index].partner, labels[before[index].partner]);
-    }
-    final longest = after
-        .map((endpoint) => endpoint.label.digits.length)
-        .reduce(max);
-    expect(longest, 1);
-    expect(relabelled.check(), const Success<void>(null));
-  });
-
   test('of builds a tree from endpoints in tree order', () {
     final a = Object();
     final b = Object();

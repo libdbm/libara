@@ -93,15 +93,10 @@ final class _Selection {
       for (final (index, range) in ranges.indexed)
         () {
           // How many members start before this range ends.
-          var (low, high) = (0, members.length);
-          while (low < high) {
-            final middle = (low + high) ~/ 2;
-            if (ranges[members[middle]].start < range.end) {
-              low = middle + 1;
-            } else {
-              high = middle;
-            }
-          }
+          final low = bisect(
+            members.length,
+            (at) => ranges[members[at]].start < range.end,
+          );
           if (low == 0) {
             return false;
           }
@@ -229,8 +224,12 @@ final class _Selection {
   List<bool> _union(List<_Complex> options) {
     final union = List<bool>.filled(ranges.length, false);
     for (final complex in options) {
-      for (final (index, matched) in _complex(complex).indexed) {
-        union[index] = union[index] || matched;
+      final set = _complex(complex);
+      if (options.length == 1) {
+        return set;
+      }
+      for (var index = 0; index < union.length; index++) {
+        union[index] = union[index] || set[index];
       }
     }
     return union;
@@ -246,11 +245,22 @@ final class _Selection {
 
   /// For each range, whether it matches [compound], testing only those
   /// [within] holds when given.
-  List<bool> _compound(_Compound compound, List<bool>? within) => [
-    for (var index = 0; index < ranges.length; index++)
-      (within == null || within[index]) &&
-          compound.simples.every((simple) => _passes(simple, this, index)),
-  ];
+  List<bool> _compound(_Compound compound, List<bool>? within) {
+    bool matches(int index) {
+      for (final simple in compound.simples) {
+        if (!_passes(simple, this, index)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    return List.generate(
+      ranges.length,
+      (index) => (within == null || within[index]) && matches(index),
+      growable: false,
+    );
+  }
 
   /// For each range, whether [combinator] relates it to a range of [set].
   List<bool> _related(_Combinator combinator, List<bool> set) {

@@ -353,12 +353,14 @@ final class _Parser {
     } else if (_take(_minus)) {
       sign = -1;
     }
+    final before = _at;
     final digits = _digits();
+    // Digits read but no number is one out of range, before an n or not.
+    if (digits == null && (_peek != _n || _at > before)) {
+      return _fail('expected an+b', column);
+    }
     if (_peek != _n) {
-      if (digits == null) {
-        return _fail('expected an+b', column);
-      }
-      return _Nth(0, sign * digits, last: last);
+      return _Nth(0, sign * digits!, last: last);
     }
     _at++;
     final a = sign * (digits ?? 1);
@@ -381,7 +383,8 @@ final class _Parser {
     return _Nth(a, direction * b, last: last);
   }
 
-  /// The unsigned decimal integer at the next code point, or `null`.
+  /// The unsigned decimal integer at the next code point, or `null` where
+  /// there is none, or, with its digits read, where it is out of range.
   int? _digits() {
     final start = _at;
     while (_digit(_peek)) {

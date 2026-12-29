@@ -1,3 +1,4 @@
+import 'order.dart';
 import 'range.dart';
 
 /// The parent of each range of a list, as `Ranges.parent` defines it, and
@@ -21,12 +22,10 @@ final class Hierarchy {
   /// The hierarchy of [ranges].
   factory Hierarchy(List<Range> ranges) {
     final count = ranges.length;
-    final order = List.generate(count, (index) => index)
-      ..sort((a, b) {
-        final (x, y) = (ranges[a], ranges[b]);
-        final by = x.start != y.start ? x.start - y.start : y.length - x.length;
-        return by != 0 ? by : a - b;
-      });
+    final order = stable(List.generate(count, (index) => index), (a, b) {
+      final (x, y) = (ranges[a], ranges[b]);
+      return x.start != y.start ? x.start - y.start : y.length - x.length;
+    });
     final parents = List<int>.filled(count, -1);
     final stack = <int>[];
     for (final index in order) {
@@ -36,38 +35,30 @@ final class Hierarchy {
         continue;
       }
       // The topmost range on the stack ending at or after this one.
-      var (low, high) = (0, stack.length);
-      while (low < high) {
-        final middle = (low + high) ~/ 2;
-        if (ranges[stack[middle]].end >= range.end) {
-          low = middle + 1;
-        } else {
-          high = middle;
-        }
-      }
-      parents[index] = low == 0 ? -1 : stack[low - 1];
+      final covering = bisect(
+        stack.length,
+        (at) => ranges[stack[at]].end >= range.end,
+      );
+      parents[index] = covering == 0 ? -1 : stack[covering - 1];
       while (stack.isNotEmpty && ranges[stack.last].end <= range.end) {
         stack.removeLast();
       }
       stack.add(index);
     }
-    // Places among siblings, in list order; the roots are one group.
-    final sizes = <int, int>{};
-    final places = [
-      for (final parent in parents) sizes[parent] = (sizes[parent] ?? 0) + 1,
-    ];
-    final latest = <int, int>{};
-    final previous = [
-      for (final (index, parent) in parents.indexed)
-        switch (latest[parent]) {
-          final before => () {
-            latest[parent] = index;
-            return before ?? -1;
-          }(),
-        },
-    ];
+    // Places among siblings, in list order; the roots are one group, whose
+    // parent is -1, so a group is found one past its parent.
+    final sizes = List.filled(count + 1, 0);
+    final latest = List.filled(count + 1, -1);
+    final places = List.filled(count, 0);
+    final previous = List.filled(count, -1);
+    for (var index = 0; index < count; index++) {
+      final group = parents[index] + 1;
+      places[index] = ++sizes[group];
+      previous[index] = latest[group];
+      latest[group] = index;
+    }
     return Hierarchy._(List.unmodifiable(order), parents, places, [
-      for (final parent in parents) sizes[parent]!,
+      for (final parent in parents) sizes[parent + 1],
     ], previous);
   }
 

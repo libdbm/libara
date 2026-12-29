@@ -11,8 +11,8 @@ sealed class Command<T> {
   const Command();
 }
 
-/// Inserts [items] before [position], shifting every range endpoint at or
-/// after it.
+/// Inserts [items] before [position], shifting every range endpoint after it,
+/// and those at it with right gravity.
 final class Insert<T> extends Command<T> {
   /// Inserts [items] before [position].
   const Insert(this.position, this.items);

@@ -13,7 +13,8 @@ import 'stamp.dart';
 /// [Kind.invalid] one, each naming the path. [limits] bound the commands,
 /// the distinct markers, the attributes on one range, the items the
 /// commands carry in all (`payload`), and the nesting of the JSON [items]
-/// writes (`depth`).
+/// writes (`depth`). They do not bound the parents, nor the text of an
+/// attribute, which cost no more than the JSON that holds them.
 final class OperationFormat<T> implements Format<Operation<T>, Object?> {
   /// A format for operations over items that [items] writes.
   const OperationFormat(this.items, {this.limits = const Limits()});
@@ -32,21 +33,28 @@ final class OperationFormat<T> implements Format<Operation<T>, Object?> {
 
   Result<Object?> _encoded(Operation<T> value) {
     final count = value.commands.length;
-    if (_over(limits.commands, count)) {
-      return _exceeds('commands', 'commands', count, limits.commands);
+    if (over(limits.commands, count)) {
+      return exceeds('commands', 'commands', count, limits.commands);
     }
-    if (_over(limits.markers, value.keys.length)) {
-      return _exceeds('commands', 'markers', value.keys.length, limits.markers);
+    if (over(limits.markers, value.keys.length)) {
+      return exceeds('commands', 'markers', value.keys.length, limits.markers);
     }
     var payload = 0;
     final commands = <Object?>[];
     for (final (index, command) in value.commands.indexed) {
+      if (command
+          case Mark(:final marker) ||
+              Unmark(:final marker) ||
+              Update(:final marker)
+          when !value.keys.containsKey(marker)) {
+        return Failure(Kind.invalid, 'commands[$index]: $marker has no key');
+      }
       payload += switch (command) {
         Insert(:final items) || Replace(:final items) => items.length,
         _ => 0,
       };
-      if (_over(limits.payload, payload)) {
-        return _exceeds('commands[$index]', 'payload', payload, limits.payload);
+      if (over(limits.payload, payload)) {
+        return exceeds('commands[$index]', 'payload', payload, limits.payload);
       }
       switch (write(
         command,
@@ -87,8 +95,8 @@ final class OperationFormat<T> implements Format<Operation<T>, Object?> {
     if (listed is! List<Object?>) {
       return const Failure(Kind.syntax, 'commands: expected a list');
     }
-    if (_over(limits.commands, listed.length)) {
-      return _exceeds('commands', 'commands', listed.length, limits.commands);
+    if (over(limits.commands, listed.length)) {
+      return exceeds('commands', 'commands', listed.length, limits.commands);
     }
     return _read(form['stamp'], 'stamp').flatMap((stamp) {
       final parents = <Stamp>[];
@@ -108,8 +116,8 @@ final class OperationFormat<T> implements Format<Operation<T>, Object?> {
             if (indices[key] case final known?) {
               return Success(known);
             }
-            if (_over(limits.markers, keys.length + 1)) {
-              return _exceeds(path, 'markers', keys.length + 1, limits.markers);
+            if (over(limits.markers, keys.length + 1)) {
+              return exceeds(path, 'markers', keys.length + 1, limits.markers);
             }
             keys.add(key);
             return Success(indices[key] = keys.length - 1);
@@ -123,8 +131,8 @@ final class OperationFormat<T> implements Format<Operation<T>, Object?> {
             return Failure(kind, message);
           case Success(value: (_, final build, _, final added)):
             payload += added;
-            if (_over(limits.payload, payload)) {
-              return _exceeds(path, 'payload', payload, limits.payload);
+            if (over(limits.payload, payload)) {
+              return exceeds(path, 'payload', payload, limits.payload);
             }
             builds.add(build);
         }
@@ -147,11 +155,6 @@ Result<V> _prefixed<V>(Result<V> result) => switch (result) {
   Success() => result,
   Failure(:final kind, :final message) => Failure(kind, 'replica: $message'),
 };
-
-bool _over(int? bound, int count) => bound != null && count > bound;
-
-Failure<V> _exceeds<V>(String path, String name, int count, int? bound) =>
-    Failure(Kind.invalid, '$path: $name: $count exceeds $bound');
 
 List<Object?> _stamp(Stamp stamp) => [stamp.time, stamp.count, stamp.replica];
 

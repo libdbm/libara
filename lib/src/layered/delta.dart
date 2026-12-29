@@ -1,6 +1,7 @@
 part of 'layered.dart';
 
-/// A [Delta] with nothing in it.
+/// A [Delta] with nothing in it. Every delta is made with lists no one may
+/// change, as a [Change] returns it.
 const Delta _none = (
   created: <Marker>[],
   removed: <Marker>[],
@@ -8,20 +9,13 @@ const Delta _none = (
   regions: <Range>[],
 );
 
-/// [delta] with every list unmodifiable, as a [Change] returns it.
-Delta _frozen(Delta delta) => (
-  created: List.unmodifiable(delta.created),
-  removed: List.unmodifiable(delta.removed),
-  updated: List.unmodifiable(delta.updated),
-  regions: List.unmodifiable(delta.regions),
-);
-
 /// [a] followed by [b], as one delta: a marker created and then removed
 /// appears in neither.
 Delta _merge(Delta a, Delta b) => _merged([a, b]);
 
 /// [deltas] one after another, as one delta, as [_merge] folds them: a
-/// marker created and then removed appears in neither.
+/// marker created and then removed appears in neither, and one that a delta
+/// both removes and creates, placed again under its marker, in both.
 ///
 /// One pass, adding each delta to sets frozen once at the end, so the cost
 /// is linear in the markers and regions of [deltas], rather than copying
@@ -38,9 +32,10 @@ Delta _merged(List<Delta> deltas) {
         if (!created.contains(marker)) marker,
     ];
     removed.addAll(gone);
+    // A delta's removals come before what it creates.
     created
-      ..addAll(delta.created)
-      ..removeAll(delta.removed);
+      ..removeAll(delta.removed)
+      ..addAll(delta.created);
     updated.addAll(delta.updated);
     // The markers updated so far are neither created nor removed, so only
     // those this delta names can now be either.

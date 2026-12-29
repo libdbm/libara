@@ -4,11 +4,9 @@ import '../sequence/sequence.dart';
 
 /// A node of a persistent treap: a priority and two children.
 ///
-/// Each tree extends this with what its nodes store. The shared operations
-/// treat every node they handle as the root of its own tree: [open] gives
-/// its children as roots, and [make] rebuilds it over new roots. A tree
-/// whose nodes store nothing relative to their parent opens and makes
-/// directly; the endpoint tree converts its relative offsets there.
+/// Each tree extends this with what its nodes store. The endpoint tree
+/// stores positions relative to its parents', so it has its own edits, each
+/// carrying positions down; the others share those here.
 abstract base class Node<N extends Node<N>> {
   /// For subclasses.
   const Node();
@@ -16,17 +14,13 @@ abstract base class Node<N extends Node<N>> {
   /// The heap order: no node has a higher priority than its parent.
   int get priority;
 
-  /// The left child as stored, relative to this node where the tree keeps
-  /// relative values.
+  /// The left child.
   N? get left;
 
-  /// The right child as stored.
+  /// The right child.
   N? get right;
 
-  /// The children of this root, as roots.
-  (N?, N?) open();
-
-  /// This root rebuilt over the roots [left] and [right].
+  /// This node over the children [left] and [right].
   N make(N? left, N? right);
 }
 
@@ -75,7 +69,7 @@ N? assembled<N extends Node<N>>(
   return made(spine[0], -1);
 }
 
-/// The roots [left] and [right] joined into one tree, every node of [left]
+/// The trees [left] and [right] joined into one, every node of [left]
 /// first.
 N? join<N extends Node<N>>(N? left, N? right) {
   if (left == null) {
@@ -84,29 +78,71 @@ N? join<N extends Node<N>>(N? left, N? right) {
   if (right == null) {
     return left;
   }
-  if (left.priority > right.priority) {
-    final (low, high) = left.open();
-    return left.make(low, join(high, right));
-  }
-  final (low, high) = right.open();
-  return right.make(join(left, low), high);
+  return left.priority > right.priority
+      ? left.make(left.left, join(left.right, right))
+      : right.make(join(left, right.left), right.right);
 }
 
-/// The root [node] split into the nodes where [before] holds and the rest.
-///
-/// [before] sees each node as a root and must hold for a prefix of the tree
-/// order.
-(N?, N?) split<N extends Node<N>>(N? node, bool Function(N root) before) {
+/// [node] split into the nodes where [order], which never increases over
+/// the tree's order, is positive, and the rest.
+(N?, N?) split<N extends Node<N>>(N? node, int Function(N node) order) {
   if (node == null) {
     return (null, null);
   }
-  final (left, right) = node.open();
-  if (before(node)) {
-    final (low, high) = split(right, before);
-    return (node.make(left, low), high);
+  if (order(node) > 0) {
+    final (low, high) = split(node.right, order);
+    return (node.make(node.left, low), high);
   }
-  final (low, high) = split(left, before);
-  return (low, node.make(high, right));
+  final (low, high) = split(node.left, order);
+  return (low, node.make(high, node.right));
+}
+
+/// The node of [root] where [order] is zero, or `null`: [order] says of a
+/// node whether what is sought comes after it, is it, or comes before it, by
+/// a positive number, zero, or a negative one.
+N? sought<N extends Node<N>>(N? root, int Function(N node) order) {
+  var node = root;
+  while (node != null) {
+    final by = order(node);
+    if (by == 0) {
+      return node;
+    }
+    node = by < 0 ? node.left : node.right;
+  }
+  return null;
+}
+
+/// [root] with [leaf], which has no children, where [order], as for
+/// [sought], puts it; no node is there already.
+///
+/// One descent: the leaf goes above the first node of no higher priority,
+/// and only that node's subtree is split.
+N placed<N extends Node<N>>(N? root, N leaf, int Function(N node) order) {
+  if (root == null) {
+    return leaf;
+  }
+  if (root.priority <= leaf.priority) {
+    final (low, high) = split(root, order);
+    return leaf.make(low, high);
+  }
+  return order(root) < 0
+      ? root.make(placed(root.left, leaf, order), root.right)
+      : root.make(root.left, placed(root.right, leaf, order));
+}
+
+/// [root] with [change] made of the node [order] finds, as [sought] does,
+/// which must be there: the tree to put in its place.
+N? replaced<N extends Node<N>>(
+  N? root,
+  int Function(N node) order,
+  N? Function(N node) change,
+) {
+  final by = order(root!);
+  return by == 0
+      ? change(root)
+      : by < 0
+      ? root.make(replaced(root.left, order, change), root.right)
+      : root.make(root.left, replaced(root.right, order, change));
 }
 
 /// Nothing, or a [Kind.invalid] failure, naming the tree [name], for the
@@ -128,49 +164,11 @@ Result<void> _heap<N extends Node<N>>(N? node, int? limit, String name) {
   ).flatMap((_) => _heap(node.right, node.priority, name));
 }
 
-/// A cursor over the nodes below a root in tree order, each with a
-/// context: the given one for the root, and `down` of a child and its
-/// parent's context for every other node.
-///
-/// Walks with explicit stacks over the stored children, so it neither
-/// nests generators, rebuilds nodes, nor allocates per node.
-final class Walk<N extends Node<N>, C> {
-  /// A cursor before the first node below [root].
-  Walk(N? root, C context, this._down) : _next = root, _context = context;
-
-  final C Function(N child, C parent) _down;
-  final _nodes = <N>[];
-  final _contexts = <C>[];
-  N? _next;
-  C _context;
-
-  /// The node the cursor is on, once [next] has returned `true`.
-  late N node;
-
-  /// The context of [node].
-  late C context;
-
-  /// Moves to the next node, or returns `false` past the last.
-  bool next() {
-    var node = _next;
-    var current = _context;
-    while (node != null) {
-      _nodes.add(node);
-      _contexts.add(current);
-      final left = node.left;
-      if (left != null) {
-        current = _down(left, current);
-      }
-      node = left;
-    }
-    if (_nodes.isEmpty) {
-      return false;
-    }
-    this.node = _nodes.removeLast();
-    context = _contexts.removeLast();
-    final right = this.node.right;
-    _next = right;
-    _context = right == null ? context : _down(right, context);
-    return true;
+/// [each] called with every node below [root], in tree order.
+void visit<N extends Node<N>>(N? root, void Function(N node) each) {
+  if (root != null) {
+    visit(root.left, each);
+    each(root);
+    visit(root.right, each);
   }
 }

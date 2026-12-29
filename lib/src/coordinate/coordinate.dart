@@ -7,6 +7,7 @@ import 'package:characters/characters.dart';
 import '../attributed/attributed.dart';
 import '../constructor/constructor.dart';
 import '../persistent/persistent.dart';
+import '../range/order.dart';
 import '../range/range.dart';
 import '../sequence/sequence.dart';
 
@@ -60,10 +61,10 @@ final class Place {
 /// Conversion between code-point positions and an editor's coordinates,
 /// over the code points of one text.
 ///
-/// Over a `Document<int>` it shares the document's content tree, whose
-/// nodes cache what conversion needs, so every query is `O(log n)` in any
-/// version. Immutable: coordinates over a later version are made from that
-/// version.
+/// Over a `Document<int>` it shares the document's content tree, whose nodes
+/// cache what conversion needs, so a conversion is `O(log n)` in any version,
+/// and a grapheme query costs the width of its line besides. Immutable:
+/// coordinates over a later version are made from that version.
 final class Coordinates {
   Coordinates._(this._document);
 
@@ -73,6 +74,9 @@ final class Coordinates {
       Coordinates._(text is Document<int> ? text : Document.of(text));
 
   final Document<int> _document;
+
+  /// The line whose cluster boundaries were found last, and those.
+  (int, List<int>)? _segmented;
 
   /// The number of code points.
   int get length => _document.length;
@@ -232,9 +236,9 @@ final class Coordinates {
   /// failure outside `0..length - 1`.
   Result<Range> cluster(int position) => _within(position, length - 1).map((_) {
     final boundaries = _segment(position);
-    final start = boundaries.lastWhere((at) => at <= position);
-    final end = boundaries.firstWhere((at) => at > position);
-    return extent(start, end - start);
+    final passed = _Segments._passed(boundaries, position);
+    final start = boundaries[passed - 1];
+    return extent(start, boundaries[passed] - start);
   });
 
   /// The number of grapheme clusters in the text, counted line by line
@@ -265,11 +269,13 @@ final class Coordinates {
         ? range.end
         : _next(range.end);
     final snapped = extent(start, end - start);
-    return switch (range) {
-      final ARange attributed => Success(
-        ARange.from(snapped, attributed.attributes) as R,
+    final Range built = range is ARange
+        ? ARange.from(snapped, range.attributes)
+        : snapped;
+    return switch (built) {
+      final R value when range.runtimeType == built.runtimeType => Success(
+        value,
       ),
-      _ when range.runtimeType == snapped.runtimeType => Success(snapped as R),
       _ => Failure(
         Kind.invalid,
         'coordinate: a ${range.runtimeType} cannot be snapped',
@@ -278,17 +284,26 @@ final class Coordinates {
   }
 
   /// The first cluster boundary after [position], in `0..length - 1`.
-  int _next(int position) =>
-      _segment(position).firstWhere((at) => at > position);
+  int _next(int position) {
+    final boundaries = _segment(position);
+    return boundaries[_Segments._passed(boundaries, position)];
+  }
 
   /// The last cluster boundary before [position], in `1..length`. A line's
   /// own start is a boundary, so one before it is the line above's.
-  int _previous(int position) =>
-      _segment(position - 1).lastWhere((at) => at < position);
+  int _previous(int position) {
+    final boundaries = _segment(position - 1);
+    return boundaries[_Segments._passed(boundaries, position - 1) - 1];
+  }
 
   /// Whether [position], in `0..length`, is a cluster boundary.
-  bool _boundary(int position) =>
-      position == length || _segment(position).contains(position);
+  bool _boundary(int position) {
+    if (position == length) {
+      return true;
+    }
+    final boundaries = _segment(position);
+    return boundaries[_Segments._passed(boundaries, position) - 1] == position;
+  }
 
   /// Nothing, or a [Kind.bounds] failure for [position] outside `0..last`.
   Result<void> _within(int position, int last) =>

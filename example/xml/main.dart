@@ -53,7 +53,7 @@ void main() {
   );
   print('refused: ${document.apply(Edit(3, half)) is Failure}');
 
-  // A text edit that breaks the markup gives a diagnostic, not a failure.
+  // A text edit that breaks the markup succeeds and gives a diagnostic.
   final cut = Delete<int>(value(Range.create(0, 1)));
   final typed = value(document.apply(Edit(1, cut))).document;
   for (final problem in typed.diagnostics(3).items.cast<ARange>()) {

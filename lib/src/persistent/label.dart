@@ -10,7 +10,16 @@ import '../sequence/sequence.dart';
 /// the order of endpoints forever. A label never ends in a zero digit, which
 /// makes comparing digit lists the same as comparing the fractions.
 final class Label implements Comparable<Label> {
-  Label._(List<int> digits) : digits = List.unmodifiable(digits);
+  /// The label with [digits], which must be valid.
+  Label._(List<int> digits)
+    : head = digits[0] * base + (digits.length > 1 ? digits[1] : 0),
+      _rest = digits.length > 2
+          ? List.of(digits.skip(2), growable: false)
+          : const [];
+
+  /// The label whose first two digits are those of [head] in [base], the
+  /// second dropped where it is zero, and that has no more.
+  const Label._short(this.head) : _rest = const [];
 
   /// A label with the given [digits], each in `0 <= digit < base`.
   ///
@@ -100,6 +109,13 @@ final class Label implements Comparable<Label> {
       space *= base;
     }
     final step = space ~/ (count + 1);
+    if (size <= 2) {
+      final unit = size == 1 ? base : 1;
+      return [
+        for (var index = 1; index <= count; index++)
+          Label._short(index * step * unit),
+      ];
+    }
     return [
       for (var index = 1; index <= count; index++) _spaced(index * step, size),
     ];
@@ -123,26 +139,41 @@ final class Label implements Comparable<Label> {
   /// The number base of each digit.
   static const base = 1 << 16;
 
+  /// The first two digits as one integer, the second zero where there is
+  /// only one: almost every label has no more, so one comparison orders it.
+  final int head;
+
+  /// The digits after the first two.
+  final List<int> _rest;
+
   /// The digits, most significant first.
-  final List<int> digits;
+  List<int> get digits => List.unmodifiable([
+    head ~/ base,
+    if (_rest.isNotEmpty || head % base != 0) head % base,
+    ..._rest,
+  ]);
 
   @override
   int compareTo(Label other) {
-    final shared = min(digits.length, other.digits.length);
+    final order = head - other.head;
+    if (order != 0 || (_rest.isEmpty && other._rest.isEmpty)) {
+      return order;
+    }
+    final shared = min(_rest.length, other._rest.length);
     for (var index = 0; index < shared; index++) {
-      final difference = digits[index] - other.digits[index];
+      final difference = _rest[index] - other._rest[index];
       if (difference != 0) {
         return difference;
       }
     }
-    return digits.length - other.digits.length;
+    return _rest.length - other._rest.length;
   }
 
   @override
   bool operator ==(Object other) => other is Label && compareTo(other) == 0;
 
   @override
-  int get hashCode => Object.hashAll(digits);
+  int get hashCode => Object.hash(head, Object.hashAll(_rest));
 
   @override
   String toString() => 'Label(${digits.join('.')})';

@@ -14,7 +14,8 @@ typedef Anchor = ({Label label, int owner, Gravity gravity});
 /// The positions sit in two endpoint trees, one per gravity, which move a
 /// suffix of them in one step, so a command costs O(log m) for m positions
 /// however many it moves, and carrying r positions through q commands
-/// costs O((q + r) log m) rather than the O(q r) of mapping each one.
+/// costs O((q + r) log r) rather than the O(q r) of mapping each one. A move
+/// reorders positions, so it places them all again, in O(r log r).
 ///
 /// Internal: for carrying a transaction's change regions to its last
 /// version.
@@ -74,8 +75,18 @@ final class Anchors {
       _labels,
     ),
     Replace(:final span, :final items) => Anchors._(
-      _right.collapse(span.start, span.end).shift(span.start, items.length),
-      _left.collapse(span.start, span.end).shift(span.start + 1, items.length),
+      _right.carry(
+        span.start,
+        span.end,
+        span.start + items.length,
+        items.length - span.length,
+      ),
+      _left.carry(
+        span.start + 1,
+        span.end + 1,
+        span.start,
+        items.length - span.length,
+      ),
       _count,
       _labels,
     ),

@@ -1,4 +1,5 @@
 import '../persistent/persistent.dart';
+import '../range/order.dart';
 import '../range/range.dart';
 import '../sequence/sequence.dart';
 import '../persistent/priority.dart' as priorities;
@@ -28,9 +29,16 @@ typedef Entry = ({
   List<Identity> rights,
 });
 
-/// An item as a context sees it: its [identity], its [rank] in the whole
-/// history, and whether the context [shows] it.
-typedef _Seen = ({Identity identity, int rank, bool shows});
+/// A history as a context sees it: every item's node, by rank; for each
+/// rank, and one past the last, the number of visible items before it; and
+/// the ranks of the items the context holds, and of those it shows, in
+/// order.
+typedef _View = ({
+  List<_Node> nodes,
+  List<int> before,
+  List<int> held,
+  List<int> shown,
+});
 
 /// The side of its parent an item is on in the Fugue tree.
 enum Side {
@@ -69,11 +77,10 @@ final class History {
 
   /// Every item's identity, in tree order, with the stamps of the
   /// operations that deleted it; an item is visible when there are none.
-  Iterable<(Identity, List<Stamp>)> get items sync* {
-    final walk = Walk<_Node, void>(_root, null, (_, _) {});
-    while (walk.next()) {
-      yield (walk.node.identity, walk.node.deleted);
-    }
+  List<(Identity, List<Stamp>)> get items {
+    final found = <(Identity, List<Stamp>)>[];
+    visit(_root, (node) => found.add((node.identity, node.deleted)));
+    return found;
   }
 
   /// The right children of the start, in ascending identity.
@@ -125,14 +132,7 @@ final class History {
     final (above, side) = rights.isEmpty
         ? (previous, Side.right)
         : (following!, Side.left);
-    final (entries, roots, nodes) = _adopted(
-      stamp,
-      command,
-      count,
-      above,
-      side,
-    );
-    final run = nodes.fold<_Node?>(null, join);
+    final (entries, roots, run) = _adopted(stamp, command, count, above, side);
     return History._(join(join(before, run), after), entries, roots);
   }
 
@@ -151,45 +151,54 @@ final class History {
   /// The entries and start children with [count] new items of command
   /// [command] of the operation stamped [stamp] in the tree, the first a
   /// [side] child of [parent] and each later one a right child of the one
-  /// before, and their nodes, in order.
-  (Table<Identity, Entry>, List<Identity>, List<_Node>) _adopted(
+  /// before, and a tree of their nodes, in order.
+  (Table<Identity, Entry>, List<Identity>, _Node?) _adopted(
     Stamp stamp,
     int command,
     int count,
     Identity? parent,
     Side side,
   ) {
-    var entries = _entries;
-    var roots = _roots;
-    var (above, placed) = (parent, side);
-    final nodes = <_Node>[];
-    for (var offset = 0; offset < count; offset++) {
-      final identity = (stamp: stamp, command: command, offset: offset);
-      entries = entries.put(identity, (
-        parent: above,
-        side: placed,
-        lefts: const [],
-        rights: const [],
-      ));
-      if (above == null) {
-        roots = _placed(roots, identity);
-      } else {
-        final entry = entries.get(above)!;
-        entries = entries.put(above, (
-          parent: entry.parent,
-          side: entry.side,
-          lefts: placed == Side.left
-              ? _placed(entry.lefts, identity)
-              : entry.lefts,
-          rights: placed == Side.right
-              ? _placed(entry.rights, identity)
-              : entry.rights,
-        ));
-      }
-      nodes.add(_Node(identity, const [], priorities.priority(), null, null));
-      (above, placed) = (identity, Side.right);
+    final run = List<Identity>.generate(
+      count,
+      (offset) => (stamp: stamp, command: command, offset: offset),
+      growable: false,
+    );
+    final entries = _entries.run(run, [
+      for (var offset = 0; offset < count; offset++)
+        (
+          parent: offset == 0 ? parent : run[offset - 1],
+          side: offset == 0 ? side : Side.right,
+          lefts: const [],
+          rights: offset + 1 < count
+              ? List.filled(1, run[offset + 1])
+              : const [],
+        ),
+    ]);
+    final ranks = [for (final _ in run) priorities.priority()];
+    final nodes = assembled<_Node>(
+      ranks,
+      (index, _, left, right) =>
+          _Node(run[index], const [], ranks[index], left, right),
+    );
+    if (parent == null) {
+      return (entries, _placed(_roots, run.first), nodes);
     }
-    return (entries, roots, nodes);
+    final above = _entries.get(parent)!;
+    return (
+      entries.put(parent, (
+        parent: above.parent,
+        side: above.side,
+        lefts: side == Side.left
+            ? _placed(above.lefts, run.first)
+            : above.lefts,
+        rights: side == Side.right
+            ? _placed(above.rights, run.first)
+            : above.rights,
+      )),
+      _roots,
+      nodes,
+    );
   }
 
   /// This history after command [index] of the operation stamped [stamp],
@@ -239,59 +248,59 @@ final class History {
     Set<Stamp> seen,
     int index,
   ) {
-    final (held, before) = _view(seen);
-    final shown = [
-      for (final item in held)
-        if (item.shows) item,
-    ];
-    if (range.end > shown.length) {
-      return Failure(
-        Kind.bounds,
-        'command $index: $range is out of bounds of its context of '
-        '${shown.length} items',
-      );
-    }
-    int map(int position, Gravity gravity) => gravity == Gravity.right
-        ? (position == shown.length
-              ? before.last
-              : before[shown[position].rank])
-        : (position == 0 ? 0 : before[shown[position - 1].rank + 1]);
-    final first = map(range.start, start);
-    final last = map(range.end, end);
-    return Success(extent(first, last < first ? 0 : last - first));
+    return _view(seen, index, range.end, range).map((view) {
+      final (nodes: _, :before, held: _, :shown) = view;
+      int map(int position, Gravity gravity) => gravity == Gravity.right
+          ? before[position == shown.length
+                ? before.length - 1
+                : shown[position]]
+          : position == 0
+          ? 0
+          : before[shown[position - 1] + 1];
+      final first = map(range.start, start);
+      final last = map(range.end, end);
+      return extent(first, last < first ? 0 : last - first);
+    });
   }
 
-  /// Every item in tree order as a context holding the operations in
-  /// [seen] sees it, keeping only those it holds, and for each rank in the
-  /// whole history the number of visible items before it.
-  (List<_Seen>, List<int>) _view(Set<Stamp> seen) {
-    final held = <_Seen>[];
-    final before = <int>[0];
-    final walk = Walk<_Node, void>(_root, null, (_, _) {});
-    var rank = 0;
-    while (walk.next()) {
-      final node = walk.node;
-      if (seen.contains(node.identity.stamp)) {
-        held.add((
-          identity: node.identity,
-          rank: rank,
-          shows: !node.deleted.any(seen.contains),
-        ));
+  /// This history as a context holding the operations in [seen] sees it, or
+  /// a [Kind.bounds] failure naming command [index] and [what] it names there
+  /// when [end], where that ends, is past the items the context shows.
+  Result<_View> _view(Set<Stamp> seen, int index, int end, Object what) {
+    final nodes = <_Node>[];
+    final before = List.filled(size + 1, 0);
+    final held = <int>[];
+    final shown = <int>[];
+    var visible = 0;
+    // The items of one operation mostly come together, and share its stamp.
+    Stamp? last;
+    var holds = false;
+    visit(_root, (node) {
+      final rank = nodes.length;
+      final stamp = node.identity.stamp;
+      if (!identical(stamp, last)) {
+        last = stamp;
+        holds = seen.contains(stamp);
       }
-      before.add(before.last + (node.shown ? 1 : 0));
-      rank++;
-    }
-    return (held, before);
-  }
-
-  /// The rank of each item in the whole history.
-  Map<Identity, int> get _ranks {
-    final ranks = <Identity, int>{};
-    final walk = Walk<_Node, void>(_root, null, (_, _) {});
-    while (walk.next()) {
-      ranks[walk.node.identity] = ranks.length;
-    }
-    return ranks;
+      if (holds) {
+        held.add(rank);
+        if (node.shown || !node.deleted.any(seen.contains)) {
+          shown.add(rank);
+        }
+      }
+      if (node.shown) {
+        visible++;
+      }
+      before[rank + 1] = visible;
+      nodes.add(node);
+    });
+    return end < 0 || end > shown.length
+        ? Failure(
+            Kind.bounds,
+            'command $index: $what is out of bounds of its context of '
+            '${shown.length} items',
+          )
+        : Success((nodes: nodes, before: before, held: held, shown: shown));
   }
 
   /// [merge] for [items] inserted at context position [position].
@@ -302,83 +311,61 @@ final class History {
     Sequence<T> items,
     Set<Stamp> seen,
   ) {
-    final (held, before) = _view(seen);
-    final shown = [
-      for (final item in held)
-        if (item.shows) item,
-    ];
-    if (position > shown.length) {
-      return Failure(
-        Kind.bounds,
-        'command $index: position $position is out of bounds of its '
-        'context of ${shown.length} items',
+    return _view(seen, index, position, 'position $position').map((view) {
+      if (items.length == 0) {
+        return (this, const []);
+      }
+      final (:nodes, :before, :held, :shown) = view;
+      final previous = position == 0 ? null : shown[position - 1];
+      final above = previous == null ? null : nodes[previous].identity;
+      final rights = above == null ? _roots : _entries.get(above)!.rights;
+      // The Fugue rule, in the context: a right child of the item before,
+      // unless it has right children there; then a left child of the item
+      // after it there, which has no left children there.
+      final (parent, side) = rights.any((right) => seen.contains(right.stamp))
+          ? (
+              nodes[held[previous == null
+                      ? 0
+                      : bisect(held.length, (at) => held[at] <= previous)]]
+                  .identity,
+              Side.left,
+            )
+          : (above, Side.right);
+      final rank = _placement(nodes, parent, side);
+      final (entries, roots, run) = _adopted(
+        stamp,
+        index,
+        items.length,
+        parent,
+        side,
       );
-    }
-    if (items.length == 0) {
-      return Success((this, const []));
-    }
-    final previous = position == 0 ? null : shown[position - 1];
-    final rights = [
-      for (final right
-          in previous == null
-              ? _roots
-              : _entries.get(previous.identity)!.rights)
-        if (seen.contains(right.stamp)) right,
-    ];
-    // The Fugue rule, in the context: a right child of the item before,
-    // unless it has right children there; then a left child of the item
-    // after it there, which has no left children there.
-    final (parent, side) = rights.isEmpty
-        ? (previous?.identity, Side.right)
-        : (
-            held[previous == null ? 0 : held.indexOf(previous) + 1].identity,
-            Side.left,
-          );
-    final (entries, roots, nodes) = _adopted(
-      stamp,
-      index,
-      items.length,
-      parent,
-      side,
-    );
-    final rank = _placement(entries, roots, nodes.first.identity);
-    final (low, high) = _split(_root, rank);
-    final run = nodes.fold<_Node?>(null, join);
-    return Success((
-      History._(join(join(low, run), high), entries, roots),
-      [Insert<T>(before[rank], items)],
-    ));
+      final (low, high) = _split(_root, rank);
+      return (
+        History._(join(join(low, run), high), entries, roots),
+        [Insert<T>(before[rank], items)],
+      );
+    });
   }
 
-  /// The rank in this history at which [identity], already in [entries]
-  /// and [roots], belongs. Operations are applied in canonical order, so
-  /// a new item's identity is the greatest held and it is the last child on
-  /// its side: a left child goes right before its parent, and a right child
-  /// right after the subtree of its previous sibling, or its parent.
-  int _placement(
-    Table<Identity, Entry> entries,
-    List<Identity> roots,
-    Identity identity,
-  ) {
-    final ranks = _ranks;
-    final entry = entries.get(identity)!;
-    final parent = entry.parent;
-    if (entry.side == Side.left) {
-      return ranks[parent]!;
+  /// The rank in this history, whose items are [nodes], at which a new item
+  /// belongs, as a [side] child of [parent]. Operations are applied in
+  /// canonical order, so its identity is the greatest held and it is the last
+  /// child on its side: a left child goes right before its parent, and a
+  /// right child right after the subtree of the sibling before it, or its
+  /// parent.
+  int _placement(List<_Node> nodes, Identity? parent, Side side) {
+    int rank(Identity identity) =>
+        nodes.indexWhere((node) => node.identity == identity);
+    if (side == Side.left) {
+      return rank(parent!);
     }
-    final siblings = parent == null ? roots : entries.get(parent)!.rights;
-    if (siblings.length == 1) {
-      return parent == null ? 0 : ranks[parent]! + 1;
-    }
-    var last = siblings[siblings.length - 2];
-    for (
-      var rights = entries.get(last)!.rights;
-      rights.isNotEmpty;
-      rights = entries.get(last)!.rights
-    ) {
+    var rights = parent == null ? _roots : _entries.get(parent)!.rights;
+    var last = parent;
+    while (rights.isNotEmpty) {
       last = rights.last;
+      rights = _entries.get(last)!.rights;
     }
-    return ranks[last]! + 1;
+    return last == null ? 0 : rank(last) + 1;
   }
 
   /// [merge] for the items of [span] in the context deleted.
@@ -387,41 +374,29 @@ final class History {
     int index,
     Range span,
     Set<Stamp> seen,
-  ) {
-    final (held, before) = _view(seen);
-    final shown = [
-      for (final item in held)
-        if (item.shows) item,
-    ];
-    if (span.end > shown.length) {
-      return Failure(
-        Kind.bounds,
-        'command $index: $span is out of bounds of its context of '
-        '${shown.length} items',
-      );
-    }
-    final doomed = shown.sublist(span.start, span.end);
+  ) => _view(seen, index, span.end, span).map((view) {
+    final (nodes: _, :before, held: _, :shown) = view;
     final runs = <(int, int)>[];
     var root = _root;
-    for (final item in doomed) {
-      if (before[item.rank + 1] > before[item.rank]) {
-        final place = before[item.rank];
+    for (final rank in shown.getRange(span.start, span.end)) {
+      final place = before[rank];
+      if (before[rank + 1] > place) {
         if (runs.isNotEmpty && runs.last.$2 == place) {
           runs.last = (runs.last.$1, place + 1);
         } else {
           runs.add((place, place + 1));
         }
       }
-      root = _deleted(root, item.rank, stamp);
+      root = _deleted(root, rank, stamp);
     }
-    return Success((
+    return (
       History._(root, _entries, _roots),
       [
         for (final (start, end) in runs.reversed)
           Delete<T>(extent(start, end - start)),
       ],
-    ));
-  }
+    );
+  });
 }
 
 /// [identities] with [identity] last, where its greatest identity puts it.
@@ -540,9 +515,6 @@ final class _Node extends Node<_Node> {
 
   /// Whether the item is visible, that is, not deleted.
   bool get shown => deleted.isEmpty;
-
-  @override
-  (_Node?, _Node?) open() => (left, right);
 
   @override
   _Node make(_Node? left, _Node? right) =>

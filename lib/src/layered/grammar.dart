@@ -27,7 +27,10 @@ abstract interface class Grammar<T> {
   /// The region must take in every layer-[layer] range that may change,
   /// including one that starts or ends at an end of [changed]: a range
   /// grows only for items inserted strictly inside it, so items inserted
-  /// at its ends lie outside it until it is derived again. The layered
+  /// at its ends lie outside it until it is derived again. A range of the
+  /// layer below that holds what changed there, and only grew or shrank with
+  /// it, does not count as changed, so a grammar that reads the lengths of
+  /// such ranges must take them in here. The layered
   /// document widens the region itself to take in diagnostics that overlap
   /// or touch it and ranges that cross its ends.
   Range affected(Layered<T> document, int layer, Range changed);

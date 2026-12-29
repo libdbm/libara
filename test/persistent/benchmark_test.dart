@@ -118,7 +118,7 @@ void main() {
       '${overlapping.$1}us and ${overlapping.$2}us, within '
       '${within.$1}us and ${within.$2}us',
     );
-    // Visiting every end inside the query made it about 100 times.
+    // Visiting every end inside the query makes it about 100 times.
     expect(overlapping.$2, lessThan(10 * max(1, overlapping.$1)));
     expect(within.$2, lessThan(10 * max(1, within.$1)));
   });

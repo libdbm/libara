@@ -59,6 +59,7 @@ void main() {
       for (final (source, column, problem) in [
         (':nth-child()', 12, 'expected an+b'),
         (':nth-child(x)', 12, 'expected an+b'),
+        (':nth-child(99999999999999999999n)', 12, 'expected an+b'),
         (':nth-child(2n+)', 12, 'expected an+b'),
         (':nth-child(2n+1', 16, "expected ')'"),
         (':nth-child', 11, "expected '('"),

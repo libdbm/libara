@@ -1,6 +1,8 @@
+import 'dart:collection';
 import 'dart:math';
 
 import '../attributed/attributed.dart';
+import '../range/order.dart';
 import '../range/range.dart';
 import '../sequence/sequence.dart';
 import 'carry.dart';
@@ -12,12 +14,26 @@ import 'content.dart';
 
 /// What a document records for each marker: the labels and gravities of its
 /// two endpoints, and the attributes of its range.
-typedef _Entry = ({
-  Label first,
-  Label last,
-  Gravity start,
-  Gravity end,
-  Map<String, Value> attributes,
+///
+/// A class rather than a record, since a list of records checks each one's
+/// fields as it is stored.
+final class _Entry {
+  const _Entry(this.first, this.last, this.start, this.end, this.attributes);
+
+  final Label first;
+  final Label last;
+  final Gravity start;
+  final Gravity end;
+  final Map<String, Value> attributes;
+}
+
+/// Ranges apart from their positions, each at one place in every list: its
+/// marker, its gravities, and its attributes.
+typedef _Held = ({
+  List<Marker> markers,
+  List<Gravity> starts,
+  List<Gravity> ends,
+  List<Map<String, Value>> attributes,
 });
 
 /// For each attribute key a document indexes, the markers whose ranges
@@ -136,8 +152,7 @@ final class Document<T> with SequenceBase<T> {
   Endpoints<Marker> _tree(Gravity gravity) =>
       gravity == Gravity.right ? _right : _left;
 
-  /// 0 for a created document, one more than [previous] for each applied
-  /// command.
+  /// 0 for a created document, else one more than [previous]'s.
   final int version;
 
   /// The version this one was derived from, or `null` for version 0.
@@ -151,11 +166,15 @@ final class Document<T> with SequenceBase<T> {
   ///
   /// Built when read, in time proportional to their number.
   List<Command<T>> get commands {
-    final found = <Command<T>>[];
-    for (var log = _log; log != null; log = log.before) {
-      found.add(log.command);
+    final last = _log;
+    if (last != null && last.before == null) {
+      return UnmodifiableListView(last.run);
     }
-    return List.unmodifiable(found.reversed);
+    final runs = <List<Command<T>>>[];
+    for (var log = _log; log != null; log = log.before) {
+      runs.add(log.run);
+    }
+    return List.unmodifiable([for (final run in runs.reversed) ...run]);
   }
 
   /// This document with [command] applied.
@@ -176,34 +195,17 @@ final class Document<T> with SequenceBase<T> {
     // A move is logged with what it decided of the ranges crossing it.
     var logged = command;
     final Result<_Parts<T>> edited = switch (command) {
-      // An endpoint exactly at the insertion point moves only with right
-      // gravity, so the left tree shifts from the next position.
       Insert(:final position, :final items) =>
         _content
             .insertAll(position, items.items)
             .map(
-              (content) => (
-                content: content,
-                right: _right.shift(position, items.length),
-                left: _left.shift(position + 1, items.length),
-                index: _index,
-                keys: _keys,
-              ),
+              (content) => _carried(content, position, position, items.length),
             ),
       Delete(:final span) =>
         _content
             .deleteAll(span)
-            .map(
-              (content) => (
-                content: content,
-                right: _right.collapse(span.start, span.end),
-                left: _left.collapse(span.start, span.end),
-                index: _index,
-                keys: _keys,
-              ),
-            ),
-      // A deletion then an insertion at the span's start, with the same
-      // endpoint shifts as each.
+            .map((content) => _carried(content, span.start, span.end, 0)),
+      // A deletion then an insertion at the span's start.
       Replace(:final span, :final items) => switch (outside(span, length)) {
         final position? => Failure.bounds('replace', position),
         null =>
@@ -211,17 +213,8 @@ final class Document<T> with SequenceBase<T> {
               .deleteAll(span)
               .flatMap((content) => content.insertAll(span.start, items.items))
               .map(
-                (content) => (
-                  content: content,
-                  right: _right
-                      .collapse(span.start, span.end)
-                      .shift(span.start, items.length),
-                  left: _left
-                      .collapse(span.start, span.end)
-                      .shift(span.start + 1, items.length),
-                  index: _index,
-                  keys: _keys,
-                ),
+                (content) =>
+                    _carried(content, span.start, span.end, items.length),
               ),
       },
       Mark(:final range, :final start, :final end, :final marker) => _mark(
@@ -239,10 +232,24 @@ final class Document<T> with SequenceBase<T> {
     };
     return edited.map(
       (parts) => flatten
-          ? Document._(parts, version, previous, _Log(logged, _log))
-          : Document._(parts, version + 1, this, _Log(logged, null)),
+          ? Document._(parts, version, previous, _Log([logged], _log))
+          : Document._(parts, version + 1, this, _Log([logged], null)),
     );
   }
+
+  /// The parts once the items from [start] to [end] have given way to
+  /// [count] others, making [content].
+  ///
+  /// Endpoints inside collapse to [start]. One exactly there then moves past
+  /// the new items with right gravity and stays before them with left, so
+  /// an endpoint at [end] stays only in the left tree.
+  _Parts<T> _carried(Content<T> content, int start, int end, int count) => (
+    content: content,
+    right: _right.carry(start, end, start + count, start + count - end),
+    left: _left.carry(start + 1, end + 1, start, start + count - end),
+    index: _index,
+    keys: _keys,
+  );
 
   /// [position] in [from], this version or an earlier one in its history,
   /// carried through the commands between them into this version's
@@ -327,8 +334,6 @@ final class Document<T> with SequenceBase<T> {
       return Success(this);
     }
     var current = this;
-    _Log<T>? log;
-    var first = 0;
     // With no ranges yet, a leading run of marks is placed in one pass.
     final marks = _index.length == 0
         ? [
@@ -337,39 +342,48 @@ final class Document<T> with SequenceBase<T> {
           ]
         : <Mark<T>>[];
     if (marks.length > 1) {
-      final seen = <Marker>{};
-      for (final (index, mark) in marks.indexed) {
-        if (outside(mark.range, length) case final position?) {
-          return Failure(
-            Kind.bounds,
-            'transact: command $index: mark: '
-            'position $position is out of bounds',
-          );
-        }
-        if (!seen.add(mark.marker)) {
-          return Failure(
-            Kind.invalid,
-            'transact: command $index: mark: ${mark.marker} is already present',
-          );
-        }
+      if (_unfit(marks) case (final index, final kind, final message)?) {
+        return Failure(kind, 'transact: command $index: mark: $message');
       }
       current = Document._(_markAll(marks), version, previous, null);
-      for (final mark in marks) {
-        log = _Log(mark, log);
-      }
-      first = marks.length;
     }
-    for (final (index, command) in commands.indexed.skip(first)) {
-      switch (current.apply(command, crossing: crossing)) {
+    final log = List.of(commands, growable: false);
+    for (
+      var index = marks.length > 1 ? marks.length : 0;
+      index < log.length;
+      index++
+    ) {
+      switch (current.apply(log[index], crossing: crossing)) {
         case Success(:final value):
           current = value;
           // As apply logged it, so a move keeps what it decided.
-          log = _Log(value._log!.command, log);
+          log[index] = value._log!.run.last;
         case Failure(:final kind, :final message):
           return Failure(kind, 'transact: command $index: $message');
       }
     }
-    return Success(Document._(current._parts, version + 1, this, log));
+    return Success(
+      Document._(current._parts, version + 1, this, _Log(log, null)),
+    );
+  }
+
+  /// The index of the first of [marks] that does not fit this document,
+  /// which has no ranges, or whose marker one before it has, with the
+  /// failure's kind and message; or `null` when all can be placed.
+  (int, Kind, String)? _unfit(List<Mark<T>> marks) {
+    // Markers in the order they were made are distinct.
+    final seen = ascending([for (final mark in marks) mark.marker])
+        ? null
+        : <int>{};
+    for (final (index, mark) in marks.indexed) {
+      if (outside(mark.range, length) case final position?) {
+        return (index, Kind.bounds, 'position $position is out of bounds');
+      }
+      if (seen != null && !seen.add(mark.marker.sequence)) {
+        return (index, Kind.invalid, '${mark.marker} is already present');
+      }
+    }
+    return null;
   }
 
   /// The parts with every one of [marks] placed, for a document with no
@@ -383,77 +397,101 @@ final class Document<T> with SequenceBase<T> {
     final count = marks.length;
     int key(int position, int index, bool start) =>
         (position * count + index) * 2 + (start ? 0 : 1);
-    // Each tree's keys in a list of the size it will be, filled in place.
-    final sizes = {for (final gravity in Gravity.values) gravity: 0};
-    for (final mark in marks) {
-      sizes[mark.start] = sizes[mark.start]! + 1;
-      sizes[mark.end] = sizes[mark.end]! + 1;
-    }
-    final sorted = {
-      for (final MapEntry(:key, :value) in sizes.entries)
-        key: List<int>.filled(value, 0),
-    };
-    final filled = {for (final gravity in Gravity.values) gravity: 0};
-    for (var index = 0; index < count; index++) {
-      final mark = marks[index];
-      sorted[mark.start]![filled[mark.start]!] = key(
-        mark.range.start,
-        index,
-        true,
-      );
-      filled[mark.start] = filled[mark.start]! + 1;
-      sorted[mark.end]![filled[mark.end]!] = key(mark.range.end, index, false);
-      filled[mark.end] = filled[mark.end]! + 1;
-    }
-    // Marks come in start order, so a tree's keys are often in order
-    // already, and a look costs less than a sort.
-    for (final keys in sorted.values) {
-      for (var at = 1; at < keys.length; at++) {
-        if (keys[at - 1] > keys[at]) {
-          keys.sort();
-          break;
+    ({List<int> positions, List<int> ends}) placed(Gravity gravity) {
+      final all = List.filled(count * 2, 0);
+      var size = 0;
+      var sorted = true;
+      void add(int key) {
+        // Marks come in start order, so the keys are often in order
+        // already, and a look costs less than a sort.
+        sorted = sorted && (size == 0 || all[size - 1] < key);
+        all[size++] = key;
+      }
+
+      for (var index = 0; index < count; index++) {
+        final mark = marks[index];
+        if (mark.start == gravity) {
+          add(key(mark.range.start, index, true));
+        }
+        if (mark.end == gravity) {
+          add(key(mark.range.end, index, false));
         }
       }
+      final keys = size == all.length ? all : all.sublist(0, size);
+      if (!sorted) {
+        keys.sort((a, b) => a - b);
+      }
+      final positions = List.filled(keys.length, 0);
+      for (var at = 0; at < keys.length; at++) {
+        final key = keys[at];
+        final position = key ~/ (count * 2);
+        positions[at] = position;
+        keys[at] = key - position * count * 2;
+      }
+      return (positions: positions, ends: keys);
     }
-    final firsts = List<Label?>.filled(count, null);
-    final lasts = List<Label?>.filled(count, null);
-    for (final endpoints in sorted.values) {
-      final labels = Label.spread(endpoints.length);
-      for (var at = 0; at < endpoints.length; at++) {
-        final mark = endpoints[at] ~/ 2 % count;
-        (endpoints[at].isEven ? firsts : lasts)[mark] = labels[at];
+
+    return _laid(
+      _content,
+      (
+        markers: [for (final mark in marks) mark.marker],
+        starts: [for (final mark in marks) mark.start],
+        ends: [for (final mark in marks) mark.end],
+        attributes: [for (final mark in marks) mark.range.attributes],
+      ),
+      placed(Gravity.right),
+      placed(Gravity.left),
+      _grouped(marks, _keys.keys),
+    );
+  }
+
+  /// The parts holding [content] and [held], whose endpoints are, in each
+  /// tree's order, at `positions`: each of `ends` names one by twice its
+  /// range's place in [held], and one more for its end. Labelled evenly and
+  /// built in one pass.
+  static _Parts<T> _laid<T>(
+    Content<T> content,
+    _Held held,
+    ({List<int> positions, List<int> ends}) right,
+    ({List<int> positions, List<int> ends}) left,
+    _Keys keys,
+  ) {
+    final (:markers, :starts, :ends, :attributes) = held;
+    // The label of each endpoint, by what names it.
+    final labels = List<Label?>.filled(markers.length * 2, null);
+    for (final (positions: _, ends: placed) in [right, left]) {
+      final spread = Label.spread(placed.length);
+      for (var at = 0; at < placed.length; at++) {
+        labels[placed[at]] = spread[at];
       }
     }
-    Endpoints<Marker> build(Gravity gravity) => Endpoints.of([
-      for (final endpoint in sorted[gravity]!)
-        if ((endpoint ~/ 2) % count case final index)
-          (
-            (
-              position: endpoint ~/ 2 ~/ count,
-              label: (endpoint.isEven ? firsts : lasts)[index]!,
-              owner: marks[index].marker,
-              start: endpoint.isEven,
-              partner: endpoint.isEven ? lasts[index] : null,
-            ),
-            marks[index].start != marks[index].end,
-          ),
-    ]);
+    Endpoints<Marker> build(({List<int> positions, List<int> ends}) placed) =>
+        Endpoints.built(
+          placed.positions,
+          List.generate(placed.ends.length, (at) {
+            final end = placed.ends[at];
+            return Point(
+              labels[end]!,
+              markers[end ~/ 2],
+              start: end.isEven,
+              partner: end.isEven ? labels[end + 1] : null,
+              elsewhere: starts[end ~/ 2] != ends[end ~/ 2],
+            );
+          }, growable: false),
+        );
     return (
-      content: _content,
-      right: build(Gravity.right),
-      left: build(Gravity.left),
-      keys: _grouped(marks, _keys.keys),
-      index: Index.of([
-        for (final (at, mark) in marks.indexed)
-          (
-            mark.marker,
-            (
-              first: firsts[at]!,
-              last: lasts[at]!,
-              start: mark.start,
-              end: mark.end,
-              attributes: mark.range.attributes,
-            ),
+      content: content,
+      right: build(right),
+      left: build(left),
+      keys: keys,
+      index: Index.of(markers, [
+        for (var at = 0; at < markers.length; at++)
+          _Entry(
+            labels[at * 2]!,
+            labels[at * 2 + 1]!,
+            starts[at],
+            ends[at],
+            attributes[at],
           ),
       ]),
     );
@@ -463,10 +501,12 @@ final class Document<T> with SequenceBase<T> {
   static _Keys _grouped<T>(List<Mark<T>> marks, Iterable<String> indexed) =>
       Map.unmodifiable({
         for (final key in indexed)
-          key: Index.of([
+          key: switch ([
             for (final mark in marks)
-              if (mark.range.attributes.containsKey(key)) (mark.marker, true),
-          ]),
+              if (mark.range.attributes.containsKey(key)) mark.marker,
+          ]) {
+            final held => Index.of(held, List.filled(held.length, true)),
+          },
       });
 
   Result<_Parts<T>> _mark(
@@ -478,7 +518,7 @@ final class Document<T> with SequenceBase<T> {
     if (outside(range, length) case final position?) {
       return Failure.bounds('mark', position);
     }
-    if (_index.get(marker) != null) {
+    if (_index.taken(marker)) {
       return Failure(Kind.invalid, 'mark: $marker is already present');
     }
     final Result<(_Parts<T>, Label, Label)> placed;
@@ -505,13 +545,7 @@ final class Document<T> with SequenceBase<T> {
     }
     return placed.map((placement) {
       final (parts, first, last) = placement;
-      final entry = (
-        first: first,
-        last: last,
-        start: start,
-        end: end,
-        attributes: range.attributes,
-      );
+      final entry = _Entry(first, last, start, end, range.attributes);
       return (
         content: parts.content,
         right: parts.right,
@@ -545,10 +579,10 @@ final class Document<T> with SequenceBase<T> {
       return Failure(Kind.invalid, 'move: $to is inside $span');
     }
     if (to == start || to == end) {
-      return Success((_parts, move));
+      return Success((_parts, Move(span, to)));
     }
     final decided = <Marker, Crossing>{};
-    final moved = _content.items.skip(start).take(span.length).toList();
+    final moved = _content.slice(start, span.length);
     final marks = <Mark<T>>[];
     for (final (marker, range) in markers) {
       final entry = _index.get(marker)!;
@@ -600,8 +634,9 @@ final class Document<T> with SequenceBase<T> {
       marks.add(
         Mark.of(
           marker,
-          ARange.from(
-            extent(placed, ended < placed ? 0 : ended - placed),
+          sharing(
+            placed,
+            ended < placed ? 0 : ended - placed,
             entry.attributes,
           ),
           start: entry.start,
@@ -675,13 +710,10 @@ final class Document<T> with SequenceBase<T> {
       content: _content,
       right: _right,
       left: _left,
-      index: _index.put(marker, (
-        first: entry.first,
-        last: entry.last,
-        start: entry.start,
-        end: entry.end,
-        attributes: attributes,
-      )),
+      index: _index.put(
+        marker,
+        _Entry(entry.first, entry.last, entry.start, entry.end, attributes),
+      ),
       keys: _rekeyed(
         _keys,
         marker,
@@ -756,25 +788,24 @@ final class Document<T> with SequenceBase<T> {
     // it: as many pairs both ways.
     var keyed = 0;
     for (final MapEntry(:key, value: held) in _keys.entries) {
-      for (final marker in held.markers) {
+      Marker? stray;
+      held.visit((marker, _) {
         if (_index.get(marker)?.attributes.containsKey(key) != true) {
-          return Failure(
-            Kind.invalid,
-            'document: $marker is keyed under $key but does not say it',
-          );
+          stray = marker;
         }
         keyed++;
+      });
+      if (stray != null) {
+        return Failure(
+          Kind.invalid,
+          'document: $stray is keyed under $key but does not say it',
+        );
       }
     }
     var said = 0;
-    for (final marker in _index.markers) {
-      said += _index
-          .get(marker)!
-          .attributes
-          .keys
-          .where(_keys.containsKey)
-          .length;
-    }
+    _index.visit((_, entry) {
+      said += entry.attributes.keys.where(_keys.containsKey).length;
+    });
     if (keyed != said) {
       return Failure(
         Kind.invalid,
@@ -789,38 +820,32 @@ final class Document<T> with SequenceBase<T> {
   ///
   /// Labels lengthen as ranges are marked into the same gaps; compacting
   /// shortens them to what the number of endpoints needs, one digit for
-  /// fewer than 65,536 in each gravity. The result does not reach any
+  /// fewer than 65,536 in each gravity. Items that editing left in many
+  /// small chunks are put in full ones. The result does not reach any
   /// earlier version, so those can be reclaimed once nothing else holds
-  /// them. Expected `O(m log m)` for `m` ranges.
+  /// them. `O(m)` for `m` ranges, plus a count of the chunks, or `O(n)` for
+  /// `n` items where they are put in full ones.
   Document<T> compact() {
-    final right = _right.spacing();
-    final left = _left.spacing();
-    Map<Label, Label> labels(Gravity gravity) =>
-        gravity == Gravity.right ? right : left;
-    var index = const Index<_Entry>.empty();
-    for (final tree in [_right, _left]) {
-      for (final endpoint in tree.entries) {
-        if (!endpoint.start) {
-          continue;
-        }
-        final entry = _index.get(endpoint.owner)!;
-        index = index.put(endpoint.owner, (
-          first: labels(entry.start)[entry.first]!,
-          last: labels(entry.end)[entry.last]!,
-          start: entry.start,
-          end: entry.end,
-          attributes: entry.attributes,
-        ));
-      }
+    final _Held held = (markers: [], starts: [], ends: [], attributes: []);
+    _index.visit((marker, entry) {
+      held.markers.add(marker);
+      held.starts.add(entry.start);
+      held.ends.add(entry.end);
+      held.attributes.add(entry.attributes);
+    });
+    final slots = _Slots(held.markers);
+    ({List<int> positions, List<int> ends}) placed(Endpoints<Marker> tree) {
+      final positions = <int>[];
+      final ends = <int>[];
+      tree.visit((point, position) {
+        positions.add(position);
+        ends.add(slots.of(point.owner) * 2 + (point.start ? 0 : 1));
+      });
+      return (positions: positions, ends: ends);
     }
+
     return Document._(
-      (
-        content: _content,
-        right: _right.relabel(right, left),
-        left: _left.relabel(left, right),
-        index: index,
-        keys: _keys,
-      ),
+      _laid(_content.compact(), held, placed(_right), placed(_left), _keys),
       0,
       null,
       null,
@@ -838,13 +863,22 @@ final class Document<T> with SequenceBase<T> {
   /// this version.
   ARange? resolve(Marker marker) {
     final entry = _index.get(marker);
-    if (entry == null) {
-      return null;
-    }
-    final start = _tree(entry.start).position(entry.first, marker)!;
-    final end = _tree(entry.end).position(entry.last, marker)!;
-    return _read(start, end, entry.attributes);
+    return entry == null
+        ? null
+        : _ended(
+            marker,
+            entry,
+            _tree(entry.start).position(entry.first, marker)!,
+          );
   }
+
+  /// The current range for [marker], whose index entry is [entry] and whose
+  /// start is at [start].
+  ARange _ended(Marker marker, _Entry entry, int start) => _read(
+    start,
+    _tree(entry.end).position(entry.last, marker)!,
+    entry.attributes,
+  );
 
   /// The current range for each of [markers], in their order, each `null`
   /// where it is not marked in this version.
@@ -853,39 +887,54 @@ final class Document<T> with SequenceBase<T> {
   /// are read off one walk over both endpoint trees, in time linear in the
   /// ranges, rather than found by a descent for each endpoint.
   List<ARange?> resolveAll(List<Marker> markers) {
-    if (markers.isEmpty || markers.length * 16 < _index.length) {
+    if (markers.length * 16 < _index.length) {
       return [for (final marker in markers) resolve(marker)];
     }
-    // Markers made together have sequences close together, so their
-    // positions go in lists by sequence rather than in a map.
-    var low = markers.first.sequence;
-    var high = low;
-    for (final marker in markers) {
-      low = min(low, marker.sequence);
-      high = max(high, marker.sequence);
-    }
-    final width = high - low + 1;
-    final starts = List<int>.filled(width, 0);
-    final ends = List<int>.filled(width, 0);
+    final slots = _Slots(markers);
+    final entries = List<_Entry?>.filled(markers.length, null);
+    _index.visit((marker, entry) {
+      final slot = slots.of(marker);
+      if (slot >= 0) {
+        entries[slot] = entry;
+      }
+    });
+    final (:starts, :ends, order: _) = _spots(slots, markers.length);
+    ARange? read(int slot) => switch (entries[slot]) {
+      null => null,
+      final entry => _read(starts[slot], ends[slot], entry.attributes),
+    };
+    // One listed with another isolate's of the same number has no slot.
+    return [
+      for (final marker in markers)
+        switch (slots.of(marker)) {
+          -1 => resolve(marker),
+          final slot => read(slot),
+        },
+    ];
+  }
+
+  /// Where the ranges of the markers in [slots], [count] of them, start and
+  /// end, by slot, and the slots in the order their starts are found: by
+  /// position, those of right gravity first.
+  ({List<int> starts, List<int> ends, List<int> order}) _spots(
+    _Slots slots,
+    int count,
+  ) {
+    final starts = List.filled(count, 0);
+    final ends = List.filled(count, 0);
+    final order = <int>[];
     for (final tree in [_right, _left]) {
-      tree.visit((owner, start, position) {
-        final at = owner.sequence - low;
-        if (at >= 0 && at < width) {
-          (start ? starts : ends)[at] = position;
+      tree.visit((point, position) {
+        final slot = slots.of(point.owner);
+        if (slot >= 0) {
+          (point.start ? starts : ends)[slot] = position;
+          if (point.start) {
+            order.add(slot);
+          }
         }
       });
     }
-    return [
-      for (final marker in markers)
-        switch (_index.get(marker)) {
-          null => null,
-          final entry => _read(
-            starts[marker.sequence - low],
-            ends[marker.sequence - low],
-            entry.attributes,
-          ),
-        },
-    ];
+    return (starts: starts, ends: ends, order: order);
   }
 
   /// The gravity of each endpoint of [marker], or `null` when it is not
@@ -900,14 +949,34 @@ final class Document<T> with SequenceBase<T> {
   ///
   /// A range contains the positions from its start up to, but not
   /// including, its end, so a zero-length range contains none.
-  ///
-  Ranges at(int position) {
+  Ranges at(int position) => _ranges(_containing(position));
+
+  /// The ranges of [pairs], in start order.
+  Ranges _ranges(List<(Marker, ARange)> pairs) =>
+      Ranges.of([for (final (_, range) in _ordered(pairs)) range]);
+
+  /// Every range containing [position], with its marker, in the order of
+  /// their starts in each tree.
+  List<(Marker, ARange)> _containing(int position) {
     final right = _right.boundary(position);
     final left = _left.boundary(position);
-    return Ranges.of([
-      for (final marker in _right.containing(position, left)) resolve(marker)!,
-      for (final marker in _left.containing(position, right)) resolve(marker)!,
-    ]).startOrder();
+    return [
+      for (final (tree, other) in [(_right, left), (_left, right)])
+        for (final marker in tree.containing(position, other))
+          (marker, resolve(marker)!),
+    ];
+  }
+
+  /// Every range starting strictly after [from] and before [to], with its
+  /// marker, in the order of their starts in each tree.
+  List<(Marker, ARange)> _starting(int from, int to) {
+    final found = <(Marker, ARange)>[];
+    for (final tree in [_right, _left]) {
+      tree.starting(from, to, (marker, start) {
+        found.add((marker, _ended(marker, _index.get(marker)!, start)));
+      });
+    }
+    return found;
   }
 
   /// Every range that overlaps [range], as [Range.overlaps] defines it, in
@@ -917,13 +986,11 @@ final class Document<T> with SequenceBase<T> {
   /// that position, which [at] finds; one starting strictly inside [range]
   /// always overlaps. So the cost follows the ranges found, not the ranges
   /// elsewhere.
-  Ranges overlapping(Range range) => Ranges.of([
-    for (final item in at(range.start).items)
-      if (item.overlaps(range)) item,
-    for (final tree in [_right, _left])
-      for (final marker in tree.starting(range.start, range.end))
-        resolve(marker)!,
-  ]).startOrder();
+  Ranges overlapping(Range range) => _ranges([
+    for (final pair in _containing(range.start))
+      if (pair.$2.overlaps(range)) pair,
+    ..._starting(range.start, range.end),
+  ]);
 
   /// Every marked range lying within [region], its ends included, with its
   /// marker, in start order.
@@ -935,10 +1002,12 @@ final class Document<T> with SequenceBase<T> {
   List<(Marker, ARange)> within(Range region) => _ordered([
     // Positions are integers, so starts strictly between start - 1 and
     // end + 1 are the starts in the region, its ends included.
-    for (final tree in [_right, _left])
-      for (final marker in tree.starting(region.start - 1, region.end + 1))
-        if (resolve(marker)! case final range when range.end <= region.end)
-          (marker, range),
+    for (final pair in _starting(
+      region.start - 1,
+      // Within the items, as past the greatest integer there is none.
+      min(region.end, length) + 1,
+    ))
+      if (pair.$2.end <= region.end) pair,
   ]);
 
   /// Every marked range that starts before [position] and ends after it,
@@ -946,16 +1015,10 @@ final class Document<T> with SequenceBase<T> {
   /// [position] does not cross it.
   ///
   /// The candidates are those [at] finds, so the cost is the same.
-  List<(Marker, ARange)> crossing(int position) {
-    final right = _right.boundary(position);
-    final left = _left.boundary(position);
-    return _ordered([
-      for (final (tree, other) in [(_right, left), (_left, right)])
-        for (final marker in tree.containing(position, other))
-          if (resolve(marker)! case final range when range.start < position)
-            (marker, range),
-    ]);
-  }
+  List<(Marker, ARange)> crossing(int position) => _ordered([
+    for (final pair in _containing(position))
+      if (pair.$2.start < position) pair,
+  ]);
 
   /// Every marked range whose attributes say [key], with its marker, in
   /// start order.
@@ -963,29 +1026,43 @@ final class Document<T> with SequenceBase<T> {
   /// For a key the document was made to index, found by key, so the cost
   /// follows the ranges found: `O(k log n)` for `k` of them among `n`. For
   /// any other, a walk of every range.
-  List<(Marker, ARange)> having(String key) => switch (_keys[key]) {
-    final held? => _ordered([
-      for (final marker in held.markers) (marker, resolve(marker)!),
-    ]),
-    null => List.unmodifiable([
-      for (final pair in markers)
-        if (pair.$2.attributes.containsKey(key)) pair,
-    ]),
-  };
+  List<(Marker, ARange)> having(String key) {
+    final held = _keys[key];
+    if (held == null) {
+      return List.unmodifiable([
+        for (final pair in markers)
+          if (pair.$2.attributes.containsKey(key)) pair,
+      ]);
+    }
+    final found = <(Marker, ARange)>[];
+    held.visit((marker, _) => found.add((marker, resolve(marker)!)));
+    // Found in the order they were made, so ties are put in that of the
+    // trees, which every other query reads.
+    return UnmodifiableListView(
+      stable<(Marker, ARange)>(found, (a, b) {
+        final by = byStart(a.$2, b.$2);
+        if (by != 0) {
+          return by;
+        }
+        final (one, other) = (_index.get(a.$1)!, _index.get(b.$1)!);
+        return one.start == other.start
+            ? one.first.compareTo(other.first)
+            : one.start == Gravity.right
+            ? -1
+            : 1;
+      }),
+    );
+  }
 
   /// The attribute keys this document indexes, which [having] finds by key.
   Iterable<String> get indexed => _keys.keys;
 
   /// [pairs] in start order: by start, then by length, ties as found.
-  static List<(Marker, ARange)> _ordered(List<(Marker, ARange)> pairs) {
-    final order = List.generate(pairs.length, (index) => index)
-      ..sort((a, b) {
-        final (x, y) = (pairs[a].$2, pairs[b].$2);
-        final by = x.start != y.start ? x.start - y.start : x.length - y.length;
-        return by != 0 ? by : a - b;
-      });
-    return List.unmodifiable([for (final index in order) pairs[index]]);
-  }
+  static List<(Marker, ARange)> _ordered(List<(Marker, ARange)> pairs) =>
+      // A view, since copying a list of records checks the type of each.
+      UnmodifiableListView(
+        stable<(Marker, ARange)>(pairs, (a, b) => byStart(a.$2, b.$2)),
+      );
 
   /// Every range in this version, in start order, with its attributes.
   Ranges get ranges => Ranges.of([for (final (_, range) in markers) range]);
@@ -993,19 +1070,17 @@ final class Document<T> with SequenceBase<T> {
   /// Every marker in this version with its current range, in the order of
   /// [ranges]: by start, then by length.
   List<(Marker, ARange)> get markers {
-    final starts = <Marker, int>{};
-    final ends = <Marker, int>{};
-    for (final tree in [_right, _left]) {
-      for (final endpoint in tree.entries) {
-        (endpoint.start ? starts : ends)[endpoint.owner] = endpoint.position;
-      }
-    }
-    final pairs = [
-      for (final MapEntry(key: marker, value: start) in starts.entries)
-        (marker, _read(start, ends[marker]!, _index.get(marker)!.attributes)),
-    ];
-    // Stable, as startOrder is: ties keep the order they were found in.
-    return _ordered(pairs);
+    final held = <Marker>[];
+    final entries = <_Entry>[];
+    _index.visit((marker, entry) {
+      held.add(marker);
+      entries.add(entry);
+    });
+    final (:starts, :ends, :order) = _spots(_Slots(held), held.length);
+    return _ordered([
+      for (final slot in order)
+        (held[slot], _read(starts[slot], ends[slot], entries[slot].attributes)),
+    ]);
   }
 
   @override
@@ -1071,6 +1146,14 @@ Result<Document<T>> placed<T>(Document<T> fresh, List<Mark<T>> marks) => fresh
           : document.compact(),
     );
 
+/// Where the range [marker] marks in [document] starts: what its `resolve`
+/// gives, without finding where it ends. For the library; hidden from the
+/// public `libara` library.
+int begun(Document<Object?> document, Marker marker) {
+  final entry = document._index.get(marker)!;
+  return document._tree(entry.start).position(entry.first, marker)!;
+}
+
 /// Whether [document] keeps its invariants: the content tree and both
 /// endpoint trees keep their own, and the marker index and the trees agree,
 /// with one start and one end per indexed marker, in the tree its gravity
@@ -1084,12 +1167,59 @@ Result<void> check<T>(Document<T> document) => document._content
     .flatMap((_) => document._left.check())
     .flatMap((_) => document._agrees());
 
-/// One command in a version's history, linked to the commands applied
-/// before it in the same version.
-final class _Log<T> {
-  const _Log(this.command, this.before);
+/// A place for each of a list of markers, by its index there, found without
+/// hashing where they were made close together, as most are.
+final class _Slots {
+  /// A slot for each of [markers]: the last index of one listed twice.
+  _Slots(this.markers) {
+    if (markers.isEmpty) {
+      return;
+    }
+    var (low, high) = (markers[0].sequence, markers[0].sequence);
+    for (final marker in markers) {
+      low = min(low, marker.sequence);
+      high = max(high, marker.sequence);
+    }
+    // A table as long as the spread of their numbers, unless they are few
+    // for it: markers may have been made any time apart.
+    if (high - low < markers.length * 8 + 64) {
+      _low = low;
+      _table = List.filled(high - low + 1, -1);
+      for (var slot = 0; slot < markers.length; slot++) {
+        _table[markers[slot].sequence - low] = slot;
+      }
+    } else {
+      for (var slot = 0; slot < markers.length; slot++) {
+        _sparse[markers[slot].sequence] = slot;
+      }
+    }
+  }
 
-  final Command<T> command;
+  final List<Marker> markers;
+
+  int _low = 0;
+  List<int> _table = const [];
+  final _sparse = <int, int>{};
+
+  /// The slot of [marker], or -1 for one that has none.
+  int of(Marker marker) {
+    final at = marker.sequence - _low;
+    final slot = _table.isEmpty
+        ? _sparse[marker.sequence] ?? -1
+        : at < 0 || at >= _table.length
+        ? -1
+        : _table[at];
+    // Another isolate's marker can have the same number.
+    return slot >= 0 && identical(markers[slot], marker) ? slot : -1;
+  }
+}
+
+/// Commands applied together in a version's history, linked to those applied
+/// before them in the same version.
+final class _Log<T> {
+  const _Log(this.run, this.before);
+
+  final List<Command<T>> run;
   final _Log<T>? before;
 }
 
